@@ -1,0 +1,863 @@
+/* Interventi Volvo Penta - app per telefono e PC (funziona anche senza campo) */
+(function () {
+  'use strict';
+  var VERSIONE = '1.1';
+  var CFG = window.CONFIG || {};
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ---------------- archivio locale (IndexedDB) ---------------- */
+  var dbP = new Promise(function (ok, ko) {
+    var r = indexedDB.open('interventi-vp', 1);
+    r.onupgradeneeded = function () {
+      var d = r.result;
+      d.createObjectStore('kv');
+      d.createObjectStore('coda', { keyPath: 'id', autoIncrement: true });
+      d.createObjectStore('rapporti', { keyPath: 'commessa' });
+    };
+    r.onsuccess = function () { ok(r.result); };
+    r.onerror = function () { ko(r.error); };
+  });
+  function tx(store, modo, fn) {
+    return dbP.then(function (d) {
+      return new Promise(function (ok, ko) {
+        var t = d.transaction(store, modo);
+        var s = t.objectStore(store);
+        var res = fn(s);
+        t.oncomplete = function () { ok(res && 'result' in res ? res.result : res); };
+        t.onerror = function () { ko(t.error); };
+        t.onabort = function () { ko(t.error || new Error('Memoria del telefono piena?')); };
+      });
+    });
+  }
+  var idb = {
+    get: function (st, k) { return tx(st, 'readonly', function (s) { return s.get(k); }); },
+    put: function (st, v, k) { return tx(st, 'readwrite', function (s) { return k === undefined ? s.put(v) : s.put(v, k); }); },
+    del: function (st, k) { return tx(st, 'readwrite', function (s) { return s.delete(k); }); },
+    all: function (st) { return tx(st, 'readonly', function (s) { return s.getAll(); }); }
+  };
+
+  /* ---------------- stato ---------------- */
+  var sess = JSON.parse(localStorage.getItem('vp_sess') || 'null');
+  var dati = { clienti: [], motori: [], interventi: [], promemoria: [] };
+  var rapportiLocali = [];
+  var coda = [];
+  var ultimoNumeroServer = 0;
+  var form = null;            // intervento in compilazione
+  var rapportoAperto = null;  // intervento mostrato in v-rapporto
+  var tabStorico = 'motori';
+  var motoreAperto = '';
+
+  function serverUrl() { return (sess && sess.server) || CFG.SERVER_URL || ''; }
+  function oggi() { var d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+  function piuGiorni(n) { var d = new Date(Date.now() + n * 86400000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+  function normM(m) { return String(m || '').toUpperCase().replace(/\s+/g, ''); }
+  function normT(t) { return String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function dataIt(iso) { if (!iso) return ''; var p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso; }
+  function toast(msg, ms) { var t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, ms || 3000); }
+
+  /* ---------------- comunicazione con Google ---------------- */
+  function api(azione, corpo, secondi) {
+    var url = serverUrl();
+    if (!url) return Promise.reject(new Error('Indirizzo del server mancante'));
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, (secondi || 40) * 1000);
+    var body = Object.assign({ azione: azione, dispositivo: sess && sess.dispositivo, chiave: sess && sess.chiave, anno: String(new Date().getFullYear()) }, corpo || {});
+    return fetch(url, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl.signal, redirect: 'follow' })
+      .then(function (r) { if (!r.ok) throw new Error('Server: errore ' + r.status); return r.json(); })
+      .then(function (j) { if (j && j.revocato && azione !== 'attiva') { cancellaTutto('Questo telefono è stato bloccato dall\'ufficio. Serve una nuova attivazione.'); throw new Error('Dispositivo bloccato'); } return j; })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  /* ---------------- dati uniti (server + locali non ancora inviati) ---------------- */
+  function interventiTutti() {
+    var visti = {};
+    var lista = dati.interventi.map(function (i) { visti[i.Commessa] = 1; return i; });
+    rapportiLocali.forEach(function (r) { if (!visti[r.commessa]) lista.push(formaServer(r)); });
+    return lista.sort(function (a, b) { return (b.Data + b.Commessa).localeCompare(a.Data + a.Commessa); });
+  }
+  function formaServer(r) {
+    return { Commessa: r.commessa, Data: r.data, Tecnico: r.tecnico, Matricola: normM(r.matricola), TipoMotore: r.tipoMotore,
+      Cliente: r.cliente, IndirizzoCliente: r.indirizzoCliente, OreMotore: r.oreMotore, LavoriEseguiti: r.lavori,
+      NoteInterne: r.noteInterne, LuogoIntervento: r.luogo, Lat: r.lat, Lon: r.lon, NumFoto: String((r.foto || []).length),
+      LinkPDF: r.linkPdf || '', _locale: true, _inviato: !!r.inviato };
+  }
+  function motoriTutti() {
+    var mappa = {};
+    dati.motori.forEach(function (m) { mappa[normM(m.Matricola)] = Object.assign({}, m); });
+    interventiTutti().slice().reverse().forEach(function (i) {
+      var k = normM(i.Matricola); if (!k) return;
+      var m = mappa[k] || (mappa[k] = { Matricola: k, UltimeOre: '' });
+      if (!m.UltimoIntervento || i.Data >= m.UltimoIntervento) {
+        m.UltimoIntervento = i.Data;
+        if (i.TipoMotore) m.TipoMotore = i.TipoMotore;
+        if (i.Cliente) { m.Cliente = i.Cliente; m.Indirizzo = i.IndirizzoCliente; }
+      }
+      if (Number(i.OreMotore) > (Number(m.UltimeOre) || 0)) m.UltimeOre = i.OreMotore;
+    });
+    var clientiPerNome = {};
+    clientiTutti().forEach(function (c) { clientiPerNome[normT(c.RagioneSociale)] = c; });
+    return Object.keys(mappa).map(function (k) {
+      var m = mappa[k]; var c = clientiPerNome[normT(m.Cliente)];
+      if (c && !m.Indirizzo) m.Indirizzo = c.Indirizzo;
+      return m;
+    }).sort(function (a, b) { return String(b.UltimoIntervento).localeCompare(String(a.UltimoIntervento)); });
+  }
+  function clientiTutti() {
+    var mappa = {};
+    dati.clienti.forEach(function (c) { mappa[normT(c.RagioneSociale)] = Object.assign({}, c); });
+    rapportiLocali.forEach(function (r) {
+      var k = normT(r.cliente); if (!k) return;
+      if (!mappa[k]) mappa[k] = { RagioneSociale: r.cliente, Indirizzo: r.indirizzoCliente };
+      else if (r.indirizzoCliente && !r.inviato) mappa[k].Indirizzo = r.indirizzoCliente;
+    });
+    return Object.keys(mappa).map(function (k) { return mappa[k]; })
+      .sort(function (a, b) { return a.RagioneSociale.localeCompare(b.RagioneSociale); });
+  }
+  function promemoriaTutti() {
+    var chiusi = {};
+    coda.forEach(function (c) { if (c.tipo === 'chiudiPromemoria') chiusi[c.dati.id] = 1; });
+    var lista = dati.promemoria.slice();
+    var visti = {}; lista.forEach(function (p) { visti[p.ID] = 1; });
+    coda.forEach(function (c) {
+      if (c.tipo === 'salvaPromemoria' && !visti[c.dati.id]) {
+        lista.push({ ID: c.dati.id, Matricola: normM(c.dati.matricola), Testo: c.dati.testo, ScadenzaData: c.dati.scadenzaData, ScadenzaOre: c.dati.scadenzaOre, _locale: true });
+      }
+    });
+    var motori = {}; motoriTutti().forEach(function (m) { motori[m.Matricola] = m; });
+    return lista.filter(function (p) { return !chiusi[p.ID]; }).map(function (p) {
+      var m = motori[normM(p.Matricola)];
+      var stato = 'ok', motivi = [];
+      if (p.ScadenzaData) {
+        if (p.ScadenzaData < oggi()) { stato = 'scaduto'; motivi.push('scaduto il ' + dataIt(p.ScadenzaData)); }
+        else if (p.ScadenzaData <= piuGiorni(7)) { stato = 'vicino'; motivi.push('entro il ' + dataIt(p.ScadenzaData)); }
+        else motivi.push('entro il ' + dataIt(p.ScadenzaData));
+      }
+      if (p.ScadenzaOre) {
+        var ore = m ? Number(m.UltimeOre) || 0 : 0;
+        var manc = Number(p.ScadenzaOre) - ore;
+        if (m && ore && manc <= 0) { stato = 'scaduto'; motivi.push('a ' + p.ScadenzaOre + ' ore (motore a ' + ore + ')'); }
+        else if (m && ore && manc <= 25) { if (stato !== 'scaduto') stato = 'vicino'; motivi.push('mancano ' + manc + ' ore'); }
+        else motivi.push('a ' + p.ScadenzaOre + ' ore' + (ore ? ' (motore a ' + ore + ')' : ''));
+      }
+      return Object.assign({}, p, { _stato: stato, _motivi: motivi.join(', '), _motore: m });
+    }).sort(function (a, b) {
+      var o = { scaduto: 0, vicino: 1, ok: 2 }; return o[a._stato] - o[b._stato] || String(a.ScadenzaData || 'z').localeCompare(String(b.ScadenzaData || 'z'));
+    });
+  }
+
+  function caricaLocale() {
+    return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda')]).then(function (r) {
+      if (r[0]) { dati = r[0]; ultimoNumeroServer = r[0].ultimoNumero || 0; }
+      rapportiLocali = r[1] || [];
+      coda = r[2] || [];
+    });
+  }
+
+  /* ---------------- sincronizzazione ---------------- */
+  var sincInCorso = false;
+  function sincronizza(manuale) {
+    if (!sess || sincInCorso) return Promise.resolve();
+    if (!navigator.onLine) { aggiornaStato(); if (manuale) toast('Nessuna connessione: i dati restano sul telefono'); return Promise.resolve(); }
+    sincInCorso = true; aggiornaStato();
+    var errore = null;
+    var passo = function () {
+      return idb.all('coda').then(function (lista) {
+        coda = lista;
+        if (!lista.length) return;
+        var el = lista[0];
+        var corpo = {};
+        if (el.tipo === 'salvaIntervento') corpo.intervento = el.dati;
+        else if (el.tipo === 'salvaPromemoria') corpo.promemoria = el.dati;
+        else corpo.id = el.dati.id;
+        return api(el.tipo, corpo, el.tipo === 'salvaIntervento' ? 180 : 40).then(function (r) {
+          if (!r.ok) { errore = r.errore; return; }
+          var dopo = Promise.resolve();
+          if (el.tipo === 'salvaIntervento') {
+            dopo = idb.get('rapporti', el.dati.commessa).then(function (rap) {
+              if (!rap) return;
+              rap.inviato = true; rap.linkPdf = r.linkPdf || rap.linkPdf; rap.cartella = r.cartella;
+              if (r.luogo && !rap.luogo) rap.luogoServer = r.luogo;
+              rap.foto = []; // le foto ora sono su Drive: libero spazio sul telefono
+              return idb.put('rapporti', rap);
+            });
+          }
+          return dopo.then(function () { return idb.del('coda', el.id); }).then(passo);
+        });
+      });
+    };
+    return passo().then(function () {
+      if (errore) throw new Error(errore);
+      return api('sincronizza', {}, 60);
+    }).then(function (r) {
+      if (!r.ok) throw new Error(r.errore);
+      dati = { clienti: r.clienti, motori: r.motori, interventi: r.interventi, promemoria: r.promemoria, ultimoNumero: r.ultimoNumero, aggiornato: new Date().toISOString() };
+      ultimoNumeroServer = r.ultimoNumero || 0;
+      return idb.put('kv', dati, 'dati').then(pulisciRapporti);
+    }).then(function () {
+      if (manuale) toast('Dati aggiornati');
+    }).catch(function (e) {
+      if (manuale || errore) toast('Invio non riuscito: ' + (e.name === 'AbortError' ? 'connessione troppo lenta' : e.message), 5000);
+    }).finally(function () {
+      sincInCorso = false;
+      return caricaLocale().then(function () {
+        aggiornaStato(); aggiornaVista();
+        if (vistaAttuale() === 'rapporto' && rapportoAperto) apriRapportoAggiorna(rapportoAperto.Commessa);
+      });
+    });
+  }
+  // tengo sul telefono gli ultimi 40 rapporti già inviati (per rimandarli al cliente)
+  function pulisciRapporti() {
+    return idb.all('rapporti').then(function (l) {
+      var inviati = l.filter(function (r) { return r.inviato; }).sort(function (a, b) { return String(b.creato).localeCompare(String(a.creato)); });
+      return Promise.all(inviati.slice(40).map(function (r) { return idb.del('rapporti', r.commessa); }));
+    });
+  }
+  function aggiornaStato() {
+    var b = $('statoRete');
+    var n = coda.length;
+    b.classList.toggle('offline', !navigator.onLine || n > 0);
+    b.textContent = sincInCorso ? 'Invio...' : !navigator.onLine ? 'Senza rete' + (n ? ' · ' + n : '') : n ? n + ' da inviare' : 'Aggiornato';
+    b.hidden = !sess;
+  }
+
+  /* ---------------- navigazione ---------------- */
+  var pila = [];
+  var TITOLI = { login: 'Interventi Volvo Penta', home: 'Interventi Volvo Penta', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', motore: 'Motore', promemoria: 'Promemoria' };
+  function vai(v, sostituisci) {
+    if (!sostituisci && pila[pila.length - 1] !== v) { pila.push(v); history.pushState({ v: v }, ''); }
+    else if (sostituisci) pila[pila.length - 1] = v;
+    mostra(v);
+  }
+  function mostra(v) {
+    document.querySelectorAll('.vista').forEach(function (s) { s.classList.toggle('attiva', s.id === 'v-' + v); });
+    $('titolo').textContent = v === 'motore' ? 'Motore ' + motoreAperto : v === 'rapporto' && rapportoAperto ? rapportoAperto.Commessa : TITOLI[v];
+    $('btnIndietro').hidden = v === 'home' || v === 'login';
+    window.scrollTo(0, 0);
+    aggiornaVista();
+  }
+  function indietro() {
+    if (pila.length > 1) { pila.pop(); mostra(pila[pila.length - 1]); } else { pila = ['home']; mostra('home'); }
+  }
+  window.addEventListener('popstate', function () {
+    if (vistaAttuale() === 'nuovo' && form && (form.lavori || form.foto.length) && !confirm('Uscire? La bozza resta salvata.')) { history.pushState({}, ''); return; }
+    indietro();
+  });
+  function vistaAttuale() { var a = document.querySelector('.vista.attiva'); return a ? a.id.slice(2) : ''; }
+  function aggiornaVista() {
+    var v = vistaAttuale();
+    riempiSuggerimenti();
+    if (v === 'home') disegnaHome();
+    if (v === 'storico') disegnaStorico();
+    if (v === 'motore') disegnaMotore();
+    if (v === 'promemoria') disegnaPromemoria();
+  }
+  function riempiSuggerimenti() {
+    var mot = motoriTutti();
+    $('dlMatricole').innerHTML = mot.map(function (m) { return '<option value="' + esc(m.Matricola) + '">' + esc((m.TipoMotore || '') + ' ' + (m.Cliente || '')) + '</option>'; }).join('');
+    var tipi = {}; mot.forEach(function (m) { if (m.TipoMotore) tipi[m.TipoMotore] = 1; });
+    $('dlTipi').innerHTML = Object.keys(tipi).sort().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
+    $('dlClienti').innerHTML = clientiTutti().map(function (c) { return '<option value="' + esc(c.RagioneSociale) + '">' + esc(c.Indirizzo || '') + '</option>'; }).join('');
+  }
+
+  /* ---------------- sicurezza: attivazione, PIN, blocco ---------------- */
+  // il link di attivazione porta codice e server dopo il simbolo # (non arriva a nessun server)
+  (function () {
+    var m = location.hash.match(/^#attiva=([A-Z0-9-]+)\.([A-Za-z0-9_=-]+)$/i);
+    if (!m) return;
+    $('lCodice').value = m[1].toUpperCase();
+    try { $('lServer').value = atob(m[2].replace(/-/g, '+').replace(/_/g, '/')); } catch (e) { /* lo scrive a mano */ }
+    history.replaceState(null, '', location.pathname);
+  })();
+  if (!$('lServer').value) $('lServer').value = CFG.SERVER_URL || '';
+  $('lAvanzate').open = !$('lServer').value;
+
+  function buf2b64(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))); }
+  function hashPinLocale(pin, saleB64) {
+    var sale = Uint8Array.from(atob(saleB64), function (c) { return c.charCodeAt(0); });
+    return crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']).then(function (k) {
+      return crypto.subtle.deriveBits({ name: 'PBKDF2', salt: sale, iterations: 210000, hash: 'SHA-256' }, k, 256);
+    }).then(buf2b64);
+  }
+
+  $('btnLogin').onclick = function () {
+    var codice = $('lCodice').value.trim().toUpperCase(), pin = $('lPin').value.trim(), server = $('lServer').value.trim();
+    $('lErrore').textContent = '';
+    if (!codice || !pin) { $('lErrore').textContent = 'Inserisci codice di attivazione e PIN'; return; }
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(server) && !/^http:\/\/localhost[:\/]/.test(server)) { $('lErrore').textContent = "Indirizzo del server mancante o non valido"; return; }
+    if (!crypto.subtle) { $('lErrore').textContent = 'Apri l\'app dall\'indirizzo https'; return; }
+    sess = { server: server };
+    $('btnLogin').disabled = true; $('btnLogin').textContent = 'Attivo...';
+    var nomeDisp = (navigator.userAgent.match(/\(([^)]+)\)/) || ['', 'dispositivo'])[1].slice(0, 70);
+    var sale = buf2b64(crypto.getRandomValues(new Uint8Array(16)));
+    api('attiva', { codice: codice, pin: pin, nomeDispositivo: nomeDisp }, 60).then(function (r) {
+      if (!r.ok) throw new Error(r.errore);
+      return hashPinLocale(pin, sale).then(function (h) {
+        sess = { server: server, dispositivo: r.dispositivo, chiave: r.chiave, sigla: r.tecnico.sigla, nome: r.tecnico.nome, pinSale: sale, pinHash: h };
+        localStorage.setItem('vp_sess', JSON.stringify(sess));
+        localStorage.removeItem('vp_errpin');
+        ultimoNumeroServer = r.ultimoNumero || 0;
+        $('lCodice').value = ''; $('lPin').value = '';
+        segnaAttivita();
+        pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home');
+        sincronizza(true);
+      });
+    }).catch(function (e) {
+      sess = null;
+      $('lErrore').textContent = e.name === 'AbortError' || e instanceof TypeError ? 'Server non raggiungibile: per l\'attivazione serve la connessione' : e.message;
+    }).finally(function () { $('btnLogin').disabled = false; $('btnLogin').textContent = 'Attiva'; });
+  };
+
+  // blocco dopo inattività: il PIN si controlla sul telefono, funziona anche senza campo
+  var MAX_ERR_PIN = 10;
+  var bloccata = false;
+  function segnaAttivita() { if (!bloccata) localStorage.setItem('vp_attivita', String(Date.now())); }
+  function controllaBlocco() {
+    if (!sess || !sess.pinHash || bloccata) return;
+    var ultima = Number(localStorage.getItem('vp_attivita') || 0);
+    if (Date.now() - ultima > (CFG.MINUTI_BLOCCO || 20) * 60000) blocca();
+  }
+  function blocca() {
+    bloccata = true;
+    if ($('dlgFirma').open) $('dlgFirma').close();
+    $('blocco').hidden = false; $('bPin').value = ''; $('bErrore').textContent = '';
+    var n = Number(localStorage.getItem('vp_errpin') || 0);
+    $('bTesto').textContent = 'Ciao ' + (sess.nome || '') + ', inserisci il tuo PIN' + (n ? ' (tentativi rimasti: ' + (MAX_ERR_PIN - n) + ')' : '');
+    setTimeout(function () { $('bPin').focus(); }, 100);
+  }
+  function sblocca() {
+    var pin = $('bPin').value.trim();
+    if (!pin) return;
+    $('btnSblocca').disabled = true;
+    hashPinLocale(pin, sess.pinSale).then(function (h) {
+      if (h === sess.pinHash) {
+        localStorage.removeItem('vp_errpin');
+        bloccata = false; $('blocco').hidden = true; segnaAttivita();
+        return;
+      }
+      var n = Number(localStorage.getItem('vp_errpin') || 0) + 1;
+      localStorage.setItem('vp_errpin', String(n));
+      if (n >= MAX_ERR_PIN) { cancellaTutto('Troppi PIN sbagliati: per sicurezza i dati sono stati cancellati da questo telefono. Chiedi un nuovo codice all\'ufficio.'); return; }
+      $('bPin').value = '';
+      $('bErrore').textContent = 'PIN sbagliato. Tentativi rimasti: ' + (MAX_ERR_PIN - n) + (MAX_ERR_PIN - n <= 3 ? ' (poi i dati vengono cancellati)' : '');
+    }).finally(function () { $('btnSblocca').disabled = false; });
+  }
+  $('btnSblocca').onclick = sblocca;
+  $('bPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') sblocca(); });
+  ['pointerdown', 'keydown', 'input'].forEach(function (ev) { document.addEventListener(ev, segnaAttivita, true); });
+  setInterval(controllaBlocco, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) controllaBlocco(); });
+
+  // cancella dati, chiave e coda dal telefono
+  function cancellaTutto(messaggio) {
+    sess = null; bloccata = false;
+    ['vp_sess', 'vp_errpin', 'vp_attivita'].forEach(function (k) { localStorage.removeItem(k); });
+    Object.keys(localStorage).forEach(function (k) { if (k.indexOf('vp_num_') === 0) localStorage.removeItem(k); });
+    dati = { clienti: [], motori: [], interventi: [], promemoria: [] }; rapportiLocali = []; coda = []; form = null;
+    return Promise.all(['kv', 'coda', 'rapporti'].map(function (st) { return tx(st, 'readwrite', function (s) { return s.clear(); }); }))
+      .catch(function () {}).then(function () {
+        $('blocco').hidden = true; pila = ['login']; mostra('login'); aggiornaStato();
+        if (messaggio) $('lErrore').textContent = messaggio;
+      });
+  }
+  $('btnEsci').onclick = function () {
+    if (coda.length) { alert('Ci sono ' + coda.length + ' elementi non ancora inviati. Collegati a internet prima di disattivare.'); return; }
+    if (!confirm('Disattivare questo telefono? I dati vengono cancellati da qui e servirà un nuovo codice di attivazione.')) return;
+    cancellaTutto();
+  };
+
+  /* ---------------- home ---------------- */
+  function disegnaHome() {
+    if (!sess) return;
+    $('hNome').textContent = sess.nome || sess.sigla;
+    $('hVersione').textContent = 'versione ' + VERSIONE + (dati.aggiornato ? ' · dati del ' + new Date(dati.aggiornato).toLocaleString('it-IT') : '');
+    var n = coda.length;
+    $('hCoda').hidden = !n;
+    $('hCoda').textContent = n + (n === 1 ? ' elemento salvato sul telefono, verrà inviato' : ' elementi salvati sul telefono, verranno inviati') + ' appena c\'è connessione.';
+    var prom = promemoriaTutti().filter(function (p) { return p._stato !== 'ok'; });
+    $('hNumProm').hidden = !prom.length; $('hNumProm').textContent = prom.length;
+    $('hScadenze').innerHTML = prom.length ? prom.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria in scadenza</p>';
+    var ult = interventiTutti().slice(0, 5);
+    $('hUltimi').innerHTML = ult.length ? ult.map(htmlIntervento).join('') : '<p class="vuoto">Ancora nessun intervento</p>';
+  }
+
+  function htmlIntervento(i) {
+    var stato = i._locale && !i._inviato ? '<span class="etichetta">da inviare</span>' : '';
+    return '<button class="voce" data-commessa="' + esc(i.Commessa) + '"><b>' + esc(i.Commessa) + '</b> · ' + esc(dataIt(i.Data)) + stato +
+      '<div class="sub">' + esc(i.Matricola) + ' ' + esc(i.TipoMotore || '') + ' · ' + esc(i.Cliente || '') + (i.OreMotore ? ' · ' + esc(i.OreMotore) + ' ore' : '') + '</div>' +
+      '<div class="testo">' + esc(String(i.LavoriEseguiti || '').slice(0, 160)) + (String(i.LavoriEseguiti || '').length > 160 ? '...' : '') + '</div></button>';
+  }
+  function htmlPromemoria(p) {
+    return '<div class="voce ' + p._stato + '"><b>' + esc(p.Testo) + '</b>' + (p._locale ? '<span class="etichetta">da inviare</span>' : '') +
+      '<div class="sub">' + (p.Matricola ? esc(p.Matricola) + (p._motore && p._motore.Cliente ? ' · ' + esc(p._motore.Cliente) : '') + ' · ' : 'Generale · ') + esc(p._motivi || 'senza scadenza') + '</div>' +
+      '<div class="azioni">' + (p.Matricola ? '<button data-motore="' + esc(p.Matricola) + '">Apri motore</button>' : '') +
+      '<button data-chiudi-prom="' + esc(p.ID) + '">Fatto</button></div></div>';
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-vai],[data-commessa],[data-motore],[data-chiudi-prom],[data-cliente],[data-tab]');
+    if (!t) return;
+    if (t.tagName === 'A') e.preventDefault();
+    if (t.dataset.vai) { if (t.dataset.vai === 'nuovo') apriNuovo(); else if (t.dataset.vai === 'home') { pila = ['home']; mostra('home'); } else vai(t.dataset.vai); }
+    else if (t.dataset.commessa) apriRapporto(t.dataset.commessa);
+    else if (t.dataset.motore) { motoreAperto = t.dataset.motore; vai('motore'); }
+    else if (t.dataset.chiudiProm) chiudiPromemoria(t.dataset.chiudiProm);
+    else if (t.dataset.cliente) { $('sCerca').value = t.dataset.cliente; tabStorico = 'motori'; disegnaStorico(); }
+    else if (t.dataset.tab) { tabStorico = t.dataset.tab; disegnaStorico(); }
+  });
+
+  /* ---------------- nuovo intervento ---------------- */
+  function prossimoNumero() {
+    var anno = String(new Date().getFullYear());
+    var pref = anno + '-' + sess.sigla + '-';
+    var max = Math.max(Number(localStorage.getItem('vp_num_' + pref)) || 0, ultimoNumeroServer || 0);
+    interventiTutti().forEach(function (i) { if (String(i.Commessa).indexOf(pref) === 0) max = Math.max(max, Number(i.Commessa.slice(pref.length)) || 0); });
+    return pref + String(max + 1).padStart(4, '0');
+  }
+  function formVuoto() {
+    return { data: oggi(), matricola: '', tipoMotore: '', oreMotore: '', cliente: '', indirizzoCliente: '', lavori: '', noteInterne: '',
+      foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: '', firmaCliente: '', firmatario: '' };
+  }
+  function apriNuovo(matricola) {
+    idb.get('kv', 'bozza').then(function (b) {
+      form = b && (b.matricola || b.lavori || (b.foto && b.foto.length)) && !matricola ? b : formVuoto();
+      if (b && form === b) toast('Ho ripreso la bozza non salvata');
+      if (matricola) applicaMotore(matricola, true);
+      vai('nuovo');
+      mostraForm();
+      if (!form.lat) rilevaPosizione(true);
+    });
+  }
+  function mostraForm() {
+    $('nCommessa').value = prossimoNumero();
+    $('nData').value = form.data; $('nMatricola').value = form.matricola; $('nTipo').value = form.tipoMotore;
+    $('nOre').value = form.oreMotore; $('nCliente').value = form.cliente; $('nIndirizzo').value = form.indirizzoCliente;
+    $('nLavori').value = form.lavori; $('nNote').value = form.noteInterne; $('nLuogo').value = form.luogo;
+    $('nFirmatario').value = form.firmatario; $('nFotoPdf').checked = form.fotoNelPdf !== false;
+    $('nErrore').textContent = '';
+    disegnaFoto(); disegnaPosizione(); disegnaFirme(); infoMotore();
+  }
+  var bozzaTimer;
+  function salvaBozza() { clearTimeout(bozzaTimer); bozzaTimer = setTimeout(function () { if (form) idb.put('kv', form, 'bozza'); }, 600); }
+  var CAMPI = { nData: 'data', nMatricola: 'matricola', nTipo: 'tipoMotore', nOre: 'oreMotore', nCliente: 'cliente', nIndirizzo: 'indirizzoCliente', nLavori: 'lavori', nNote: 'noteInterne', nLuogo: 'luogo', nFirmatario: 'firmatario' };
+  Object.keys(CAMPI).forEach(function (id) {
+    $(id).addEventListener('input', function () { if (!form) return; form[CAMPI[id]] = this.value; salvaBozza(); });
+  });
+  $('nFotoPdf').onchange = function () { form.fotoNelPdf = this.checked; salvaBozza(); };
+  $('nMatricola').addEventListener('change', function () { applicaMotore(this.value, false); mostraForm(); salvaBozza(); });
+  $('nCliente').addEventListener('change', function () {
+    var c = clientiTutti().filter(function (x) { return normT(x.RagioneSociale) === normT(form.cliente); })[0];
+    if (c) { form.cliente = c.RagioneSociale; if (c.Indirizzo) form.indirizzoCliente = c.Indirizzo; mostraForm(); salvaBozza(); }
+  });
+  // compila in automatico tipo motore e cliente dal database
+  function applicaMotore(matricola, forza) {
+    form.matricola = normM(matricola);
+    var m = motoriTutti().filter(function (x) { return x.Matricola === form.matricola; })[0];
+    if (!m) return;
+    if (forza || !form.tipoMotore) form.tipoMotore = m.TipoMotore || '';
+    if (forza || !form.cliente) { form.cliente = m.Cliente || ''; form.indirizzoCliente = m.Indirizzo || ''; }
+  }
+  function infoMotore() {
+    var box = $('nInfoMotore');
+    var k = normM(form.matricola);
+    var m = k && motoriTutti().filter(function (x) { return x.Matricola === k; })[0];
+    if (!m) { box.hidden = !k; box.textContent = k ? 'Motore nuovo: verrà aggiunto al database' : ''; return; }
+    var n = interventiTutti().filter(function (i) { return normM(i.Matricola) === k; }).length;
+    var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
+    box.hidden = false;
+    box.innerHTML = 'Motore conosciuto: ' + n + ' interventi, ultimo il ' + esc(dataIt(m.UltimoIntervento)) + (m.UltimeOre ? ' a ' + esc(m.UltimeOre) + ' ore' : '') +
+      (pr.length ? '<br><b>Promemoria:</b> ' + pr.map(function (p) { return esc(p.Testo) + ' (' + esc(p._motivi || 'senza scadenza') + ')'; }).join('; ') : '');
+  }
+
+  // foto: ridotte a 1600 px per non riempire il telefono e inviare in fretta
+  function aggiungiFoto(files) {
+    var lista = Array.prototype.slice.call(files || []);
+    var seq = Promise.resolve();
+    lista.forEach(function (f) {
+      seq = seq.then(function () { return comprimi(f); }).then(function (img) { form.foto.push(img); disegnaFoto(); salvaBozza(); })
+        .catch(function () { toast('Foto non leggibile: ' + f.name); });
+    });
+  }
+  function comprimi(file) {
+    return new Promise(function (ok, ko) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var max = 1600, w = img.naturalWidth, h = img.naturalHeight, s = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement('canvas'); c.width = Math.round(w * s); c.height = Math.round(h * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        ok({ d: c.toDataURL('image/jpeg', 0.72), w: c.width, h: c.height });
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); ko(); };
+      img.src = url;
+    });
+  }
+  $('nFotoCam').onchange = function () { aggiungiFoto(this.files); this.value = ''; };
+  $('nFotoGal').onchange = function () { aggiungiFoto(this.files); this.value = ''; };
+  function disegnaFoto() {
+    $('nFoto').innerHTML = form.foto.map(function (f, i) { return '<div><img src="' + f.d + '" alt=""><button data-togli="' + i + '" aria-label="Togli">&times;</button></div>'; }).join('');
+  }
+  $('nFoto').onclick = function (e) {
+    var b = e.target.closest('[data-togli]'); if (!b) return;
+    if (confirm('Togliere questa foto?')) { form.foto.splice(Number(b.dataset.togli), 1); disegnaFoto(); salvaBozza(); }
+  };
+
+  // posizione GPS (funziona anche senza internet)
+  function rilevaPosizione(silenzioso) {
+    if (!navigator.geolocation) { if (!silenzioso) toast('Posizione non disponibile su questo dispositivo'); return; }
+    $('nPosizione').textContent = 'Rilevo la posizione...';
+    navigator.geolocation.getCurrentPosition(function (p) {
+      if (!form) return;
+      form.lat = p.coords.latitude.toFixed(6); form.lon = p.coords.longitude.toFixed(6); form.precisione = Math.round(p.coords.accuracy);
+      disegnaPosizione(); salvaBozza();
+    }, function (err) {
+      disegnaPosizione();
+      if (!silenzioso) toast(err.code === 1 ? 'Permesso posizione negato: attivalo nelle impostazioni del browser' : 'Posizione non trovata, riprova all\'aperto', 5000);
+    }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 120000 });
+  }
+  function disegnaPosizione() {
+    $('nPosizione').innerHTML = form && form.lat
+      ? 'Posizione: ' + esc(form.lat) + ', ' + esc(form.lon) + ' (±' + esc(form.precisione) + ' m) · <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + esc(form.lat) + ',' + esc(form.lon) + '">mappa</a>'
+      : 'Posizione non rilevata';
+  }
+  $('btnPosizione').onclick = function () { rilevaPosizione(false); };
+
+  // firme
+  var firmaChi = '';
+  var ctxF, disegnando = false, haTratti = false;
+  function apriFirma(chi) {
+    firmaChi = chi;
+    $('fTitolo').textContent = chi === 'tecnico' ? 'Firma del tecnico' : 'Firma del cliente';
+    $('dlgFirma').showModal();
+    var c = $('fCanvas'), r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    c.width = r.width * dpr; c.height = r.height * dpr;
+    ctxF = c.getContext('2d'); ctxF.scale(dpr, dpr);
+    ctxF.lineWidth = 2.4; ctxF.lineCap = 'round'; ctxF.lineJoin = 'round'; ctxF.strokeStyle = '#0b2a6f';
+    haTratti = false;
+  }
+  (function () {
+    var c = $('fCanvas');
+    function pt(e) { var r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+    c.addEventListener('pointerdown', function (e) { disegnando = true; haTratti = true; c.setPointerCapture(e.pointerId); var p = pt(e); ctxF.beginPath(); ctxF.moveTo(p[0], p[1]); ctxF.lineTo(p[0] + 0.1, p[1] + 0.1); ctxF.stroke(); });
+    c.addEventListener('pointermove', function (e) { if (!disegnando) return; var p = pt(e); ctxF.lineTo(p[0], p[1]); ctxF.stroke(); });
+    ['pointerup', 'pointercancel'].forEach(function (ev) { c.addEventListener(ev, function () { disegnando = false; }); });
+  })();
+  $('fPulisci').onclick = function () { var c = $('fCanvas'); ctxF.clearRect(0, 0, c.width, c.height); haTratti = false; };
+  $('fAnnulla').onclick = function () { $('dlgFirma').close(); };
+  $('fOk').onclick = function () {
+    var img = '';
+    if (haTratti) {
+      // firma ridotta e su fondo bianco: PDF leggero
+      var src = $('fCanvas'), k = Math.min(1, 700 / src.width), c = document.createElement('canvas');
+      c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+      var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0, c.width, c.height);
+      img = c.toDataURL('image/jpeg', 0.85);
+    }
+    if (firmaChi === 'tecnico') form.firmaTecnico = img; else form.firmaCliente = img;
+    $('dlgFirma').close(); disegnaFirme(); salvaBozza();
+  };
+  $('btnFirmaTec').onclick = function () { apriFirma('tecnico'); };
+  $('btnFirmaCli').onclick = function () { apriFirma('cliente'); };
+  function disegnaFirme() {
+    $('btnFirmaTec').innerHTML = form.firmaTecnico ? '<img src="' + form.firmaTecnico + '" alt="firma tecnico">' : 'Tocca per firmare';
+    $('btnFirmaCli').innerHTML = form.firmaCliente ? '<img src="' + form.firmaCliente + '" alt="firma cliente">' : 'Tocca per firmare';
+  }
+
+  $('btnAnnulla').onclick = function () {
+    if ((form.lavori || form.foto.length || form.matricola) && !confirm('Cancellare questo intervento non salvato?')) return;
+    form = null; idb.del('kv', 'bozza'); indietro();
+  };
+
+  $('btnSalva').onclick = function () {
+    var err = '';
+    form.matricola = normM(form.matricola);
+    if (!form.matricola) err = 'Manca la matricola del motore';
+    else if (!form.lavori.trim()) err = 'Descrivi i lavori eseguiti';
+    $('nErrore').textContent = err;
+    if (err) return;
+    if (!form.firmaCliente && !confirm('Manca la firma del cliente. Salvare lo stesso?')) return;
+    var btn = this; btn.disabled = true; btn.textContent = 'Creo il rapporto...';
+    var r = Object.assign({}, form, {
+      commessa: prossimoNumero(), tecnico: sess.sigla, nomeTecnico: sess.nome || sess.sigla,
+      creato: new Date().toISOString(), inviato: false
+    });
+    var pref = r.commessa.slice(0, r.commessa.lastIndexOf('-') + 1);
+    localStorage.setItem('vp_num_' + pref, String(Number(r.commessa.slice(pref.length))));
+    creaPdf(r).then(function (pdf) {
+      r.pdf = pdf;
+      var perServer = { commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
+        cliente: r.cliente, indirizzoCliente: r.indirizzoCliente, lavori: r.lavori, noteInterne: r.noteInterne, firmatario: r.firmatario,
+        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf };
+      return idb.put('rapporti', r).then(function () { return idb.put('coda', { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }); });
+    }).then(function () {
+      form = null;
+      return idb.del('kv', 'bozza');
+    }).then(caricaLocale).then(function () {
+      apriRapporto(r.commessa, true);
+      sincronizza(false);
+    }).catch(function (e) {
+      $('nErrore').textContent = 'Errore nel salvataggio: ' + e.message;
+    }).finally(function () { btn.disabled = false; btn.textContent = 'Salva e crea rapporto PDF'; });
+  };
+
+  /* ---------------- PDF ---------------- */
+  var logoCache = null;
+  function caricaLogo() {
+    if (!CFG.AZIENDA || !CFG.AZIENDA.logo) return Promise.resolve(null);
+    if (logoCache) return Promise.resolve(logoCache);
+    return new Promise(function (ok) {
+      var img = new Image();
+      img.onload = function () { var c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); logoCache = { d: c.toDataURL('image/png'), w: c.width, h: c.height }; ok(logoCache); };
+      img.onerror = function () { ok(null); };
+      img.src = CFG.AZIENDA.logo;
+    });
+  }
+  function creaPdf(r) {
+    return caricaLogo().then(function (logo) {
+      var J = window.jspdf.jsPDF;
+      var doc = new J({ unit: 'mm', format: 'a4', compress: true });
+      var M = 15, W = 210, H = 297, y = M, larg = W - 2 * M;
+      var az = CFG.AZIENDA || { nome: '', righe: [] };
+      function nuovaPagina(spazio) { if (y + spazio > H - 18) { doc.addPage(); y = M; return true; } return false; }
+
+      // intestazione
+      var xTesto = M;
+      if (logo) { var lh = 18, lw = Math.min(45, lh * logo.w / logo.h); doc.addImage(logo.d, 'PNG', M, y, lw, lw * logo.h / logo.w); xTesto = M + lw + 4; }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.text(az.nome || '', xTesto, y + 5);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+      (az.righe || []).forEach(function (t, i) { doc.text(String(t), xTesto, y + 10 + i * 4); });
+      doc.setDrawColor(28, 61, 90); doc.setFillColor(234, 241, 248);
+      doc.roundedRect(W - M - 62, y, 62, 22, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text('RAPPORTO DI INTERVENTO', W - M - 31, y + 6, { align: 'center' });
+      doc.setFontSize(10); doc.text('N. ' + r.commessa, W - M - 31, y + 12.5, { align: 'center' });
+      doc.setFont('helvetica', 'normal'); doc.text('Data: ' + dataIt(r.data), W - M - 31, y + 18, { align: 'center' });
+      y += Math.max(26, 12 + (az.righe || []).length * 4);
+      doc.setDrawColor(28, 61, 90); doc.setLineWidth(0.5); doc.line(M, y, W - M, y); y += 7;
+
+      // riquadri cliente e motore
+      function riquadro(x, titolo, righe) {
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(28, 61, 90); doc.text(titolo, x, y);
+        doc.setTextColor(0); doc.setFontSize(10);
+        var yy = y + 5;
+        righe.forEach(function (rg) {
+          doc.setFont('helvetica', 'normal'); doc.setTextColor(100); doc.text(rg[0], x, yy);
+          doc.setTextColor(0); doc.setFont('helvetica', 'bold');
+          var t = doc.splitTextToSize(String(rg[1] || '-'), 58); doc.text(t, x + 26, yy); yy += 5 * t.length;
+        });
+        return yy;
+      }
+      var y1 = riquadro(M, 'CLIENTE', [['Ragione sociale', r.cliente], ['Indirizzo', r.indirizzoCliente]]);
+      var y2 = riquadro(M + larg / 2 + 3, 'MOTORE', [['Matricola', r.matricola], ['Tipo motore', r.tipoMotore], ['Ore motore', r.oreMotore]]);
+      y = Math.max(y1, y2) + 2;
+      var luogo = [r.luogo, r.lat ? 'GPS ' + r.lat + ', ' + r.lon : ''].filter(Boolean).join(' - ');
+      doc.setFont('helvetica', 'normal'); doc.setTextColor(100); doc.text('Luogo intervento', M, y);
+      doc.setTextColor(0); doc.setFont('helvetica', 'bold');
+      var tl = doc.splitTextToSize(luogo || '-', larg - 30); doc.text(tl, M + 30, y); y += 5 * tl.length;
+      doc.setFont('helvetica', 'normal'); doc.setTextColor(100); doc.text('Tecnico', M, y);
+      doc.setTextColor(0); doc.setFont('helvetica', 'bold'); doc.text(r.nomeTecnico + ' (' + r.tecnico + ')', M + 30, y); y += 8;
+
+      // lavori eseguiti
+      doc.setFillColor(28, 61, 90); doc.rect(M, y - 4.5, larg, 6.5, 'F');
+      doc.setTextColor(255); doc.setFontSize(10); doc.text('LAVORI ESEGUITI', M + 2, y); doc.setTextColor(0); y += 7;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5);
+      doc.splitTextToSize(r.lavori, larg).forEach(function (riga) { nuovaPagina(6); doc.text(riga, M, y); y += 5; });
+      y += 4;
+
+      // foto
+      if (r.fotoNelPdf !== false && r.foto.length) {
+        nuovaPagina(70);
+        doc.setFillColor(28, 61, 90); doc.rect(M, y - 4.5, larg, 6.5, 'F');
+        doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.text('FOTO', M + 2, y); doc.setTextColor(0); y += 5;
+        var cw = (larg - 6) / 2, maxH = 65, col = 0, rigaH = 0;
+        r.foto.forEach(function (f) {
+          var w = cw, h = cw * f.h / f.w; if (h > maxH) { h = maxH; w = maxH * f.w / f.h; }
+          if (col === 0 && nuovaPagina(h + 4)) { /* pagina nuova */ }
+          doc.addImage(f.d, 'JPEG', M + col * (cw + 6) + (cw - w) / 2, y, w, h);
+          rigaH = Math.max(rigaH, h);
+          col++; if (col === 2) { col = 0; y += rigaH + 4; rigaH = 0; }
+        });
+        if (col) y += rigaH + 4;
+      }
+
+      // firme
+      nuovaPagina(48); y += 4;
+      doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.setTextColor(80);
+      doc.text(doc.splitTextToSize(CFG.TESTO_FIRMA || '', larg), M, y); doc.setTextColor(0); y += 6;
+      var fw = (larg - 10) / 2;
+      [[M, 'Firma del tecnico', r.firmaTecnico, r.nomeTecnico], [M + fw + 10, 'Firma del cliente', r.firmaCliente, r.firmatario]].forEach(function (f) {
+        doc.setDrawColor(180); doc.setLineWidth(0.3); doc.rect(f[0], y, fw, 30);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(100); doc.text(f[1], f[0] + 2, y + 4); doc.setTextColor(0);
+        if (f[2]) { var p = doc.getImageProperties(f[2]); var ih = 22, iw = Math.min(fw - 4, ih * p.width / p.height); ih = iw * p.height / p.width; doc.addImage(f[2], f[2].indexOf('image/png') > 0 ? 'PNG' : 'JPEG', f[0] + (fw - iw) / 2, y + 5, iw, ih); }
+        doc.setFontSize(9); doc.text(String(f[3] || ''), f[0] + 2, y + 34);
+      });
+
+      // piè di pagina
+      var tot = doc.getNumberOfPages();
+      for (var i = 1; i <= tot; i++) {
+        doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120);
+        doc.text('Rapporto ' + r.commessa + ' del ' + dataIt(r.data) + ' - Matricola ' + r.matricola, M, H - 8);
+        doc.text('Pagina ' + i + ' di ' + tot, W - M, H - 8, { align: 'right' });
+      }
+      return doc.output('datauristring');
+    });
+  }
+  function pdfFile(r) {
+    var b64 = r.pdf.split(',')[1], bin = atob(b64), arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    var nome = 'Rapporto ' + r.commessa + ' - ' + r.matricola + '.pdf';
+    return new File([arr], nome, { type: 'application/pdf' });
+  }
+
+  /* ---------------- rapporto: dettaglio, invio, stampa ---------------- */
+  var rapportoLocale = null;
+  function apriRapporto(commessa, appenaCreato) {
+    idb.get('rapporti', commessa).then(function (loc) {
+      rapportoLocale = loc || null;
+      rapportoAperto = interventiTutti().filter(function (i) { return i.Commessa === commessa; })[0] || (loc && formaServer(loc));
+      if (!rapportoAperto) return;
+      if (appenaCreato) { pila = ['home']; history.replaceState({}, ''); }
+      vai('rapporto');
+      disegnaRapporto(appenaCreato);
+    });
+  }
+  function apriRapportoAggiorna(commessa) {
+    idb.get('rapporti', commessa).then(function (loc) {
+      rapportoLocale = loc || null;
+      rapportoAperto = interventiTutti().filter(function (i) { return i.Commessa === commessa; })[0] || rapportoAperto;
+      disegnaRapporto(/^Rapporto creato/.test($('rTitolo').textContent));
+    });
+  }
+  function disegnaRapporto(appenaCreato) {
+    var i = rapportoAperto, loc = rapportoLocale;
+    $('rTitolo').textContent = (appenaCreato ? 'Rapporto creato: ' : 'Intervento ') + i.Commessa;
+    var inviato = !loc || loc.inviato;
+    $('rStato').textContent = inviato ? 'Salvato nel database e nella cartella Drive del motore.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.';
+    var luogo = i.LuogoIntervento || (loc && (loc.luogoServer || loc.luogo)) || '';
+    var mappa = i.Lat ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + esc(i.Lat) + ',' + esc(i.Lon) + '">apri mappa</a>' : '';
+    $('rDettaglio').innerHTML = '<dl>' +
+      '<dt>Data</dt><dd>' + esc(dataIt(i.Data)) + '</dd>' +
+      '<dt>Tecnico</dt><dd>' + esc(i.Tecnico) + '</dd>' +
+      '<dt>Matricola</dt><dd><a href="#" data-motore="' + esc(normM(i.Matricola)) + '">' + esc(i.Matricola) + '</a></dd>' +
+      '<dt>Tipo motore</dt><dd>' + esc(i.TipoMotore) + '</dd>' +
+      '<dt>Ore motore</dt><dd>' + esc(i.OreMotore) + '</dd>' +
+      '<dt>Cliente</dt><dd>' + esc(i.Cliente) + '<br>' + esc(i.IndirizzoCliente) + '</dd>' +
+      '<dt>Luogo</dt><dd>' + esc(luogo) + ' ' + mappa + '</dd>' +
+      '<dt>Lavori</dt><dd>' + esc(i.LavoriEseguiti) + '</dd>' +
+      (i.NoteInterne ? '<dt>Note interne</dt><dd class="nota-interna">' + esc(i.NoteInterne) + '</dd>' : '') +
+      '<dt>Foto</dt><dd>' + esc(i.NumFoto || '0') + (i.LinkFoto ? ' · <a target="_blank" rel="noopener" href="' + esc(i.LinkFoto) + '">vedi su Drive</a>' : '') + '</dd>' +
+      '</dl>';
+    var haPdf = !!(loc && loc.pdf);
+    $('rAzioni').hidden = !haPdf;
+    var link = i.LinkPDF || (loc && loc.linkPdf);
+    $('rLinkPdf').hidden = !link; if (link) $('rLinkPdf').href = link;
+  }
+  $('btnCondividi').onclick = function () {
+    var f = pdfFile(rapportoLocale);
+    var testo = 'Rapporto di intervento ' + rapportoLocale.commessa + ' - motore ' + rapportoLocale.matricola;
+    if (navigator.canShare && navigator.canShare({ files: [f] })) {
+      navigator.share({ files: [f], title: f.name, text: testo }).catch(function (e) { if (e.name !== 'AbortError') toast('Invio non riuscito: ' + e.message); });
+    } else {
+      scarica(f); toast('PDF scaricato: allegalo alla mail o a WhatsApp Web', 5000);
+    }
+  };
+  function scarica(f) {
+    var a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  }
+  $('btnScarica').onclick = function () { scarica(pdfFile(rapportoLocale)); };
+  $('btnStampa').onclick = function () {
+    var f = pdfFile(rapportoLocale), url = URL.createObjectURL(f);
+    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) {
+      // sul telefono il PDF si apre nel visualizzatore, che ha il comando Stampa
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(function () {}); toast('Scegli la stampante o "Stampa" dall\'elenco', 5000); }
+      else window.open(url, '_blank');
+      return;
+    }
+    var fr = $('frameStampa');
+    fr.onload = function () { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { window.open(url, '_blank'); } };
+    fr.src = url;
+  };
+
+  /* ---------------- storico ---------------- */
+  $('sCerca').addEventListener('input', function () { disegnaStorico(); });
+  function contiene(testo, q) { return !q || normT(testo).indexOf(q) >= 0 || String(testo).toLowerCase().indexOf(q.toLowerCase()) >= 0; }
+  function disegnaStorico() {
+    document.querySelectorAll('.schede-tab button').forEach(function (b) { b.classList.toggle('attivo', b.dataset.tab === tabStorico); });
+    var q = $('sCerca').value.trim(), qn = normT(q), html = '';
+    if (tabStorico === 'motori') {
+      var mot = motoriTutti().filter(function (m) { return !q || contiene(m.Matricola, qn) || contiene(m.TipoMotore, qn) || contiene(m.Cliente, qn); });
+      html = mot.map(function (m) {
+        return '<button class="voce" data-motore="' + esc(m.Matricola) + '"><b>' + esc(m.Matricola) + '</b> ' + esc(m.TipoMotore || '') +
+          '<div class="sub">' + esc(m.Cliente || '') + (m.UltimeOre ? ' · ' + esc(m.UltimeOre) + ' ore' : '') + (m.UltimoIntervento ? ' · ultimo ' + esc(dataIt(m.UltimoIntervento)) : '') + '</div></button>';
+      }).join('');
+    } else if (tabStorico === 'interventi') {
+      html = interventiTutti().filter(function (i) {
+        return !q || [i.Commessa, i.Matricola, i.TipoMotore, i.Cliente, i.LavoriEseguiti, i.NoteInterne, i.Tecnico, i.Data, dataIt(i.Data)].some(function (x) { return String(x || '').toLowerCase().indexOf(q.toLowerCase()) >= 0 || (qn && normT(x).indexOf(qn) >= 0); });
+      }).slice(0, 200).map(htmlIntervento).join('');
+    } else {
+      var mot2 = motoriTutti();
+      html = clientiTutti().filter(function (c) { return contiene(c.RagioneSociale, qn) || contiene(c.Indirizzo, qn); }).map(function (c) {
+        var n = mot2.filter(function (m) { return normT(m.Cliente) === normT(c.RagioneSociale); }).length;
+        return '<button class="voce" data-cliente="' + esc(c.RagioneSociale) + '"><b>' + esc(c.RagioneSociale) + '</b><div class="sub">' + esc(c.Indirizzo || '') + ' · ' + n + ' motori</div></button>';
+      }).join('');
+    }
+    $('sLista').innerHTML = html || '<p class="vuoto">Nessun risultato</p>';
+  }
+
+  /* ---------------- scheda motore ---------------- */
+  function disegnaMotore() {
+    var k = normM(motoreAperto);
+    var m = motoriTutti().filter(function (x) { return x.Matricola === k; })[0] || { Matricola: k };
+    $('titolo').textContent = 'Motore ' + k;
+    $('mDati').innerHTML = '<dl><dt>Matricola</dt><dd><b>' + esc(m.Matricola) + '</b></dd><dt>Tipo</dt><dd>' + esc(m.TipoMotore || '') + '</dd>' +
+      '<dt>Cliente</dt><dd>' + esc(m.Cliente || '') + '<br>' + esc(m.Indirizzo || '') + '</dd><dt>Ultime ore</dt><dd>' + esc(m.UltimeOre || '-') + '</dd>' +
+      '<dt>Ultimo intervento</dt><dd>' + esc(dataIt(m.UltimoIntervento)) + '</dd>' +
+      (m.CartellaLink ? '<dt>Cartella</dt><dd><a target="_blank" rel="noopener" href="' + esc(m.CartellaLink) + '">Apri cartella Drive</a></dd>' : '') + '</dl>';
+    var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
+    $('mProm').innerHTML = pr.length ? pr.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria</p>';
+    var st = interventiTutti().filter(function (i) { return normM(i.Matricola) === k; });
+    $('mStorico').innerHTML = st.length ? st.map(function (i) {
+      return htmlIntervento(i).replace('</button>', (i.NoteInterne ? '<div class="nota-interna">' + esc(i.NoteInterne) + '</div>' : '') + '</button>');
+    }).join('') : '<p class="vuoto">Nessun intervento</p>';
+  }
+  $('btnNuovoSuMotore').onclick = function () { apriNuovo(motoreAperto); };
+  $('btnPromSuMotore').onclick = function () { vai('promemoria'); $('pMatricola').value = motoreAperto; $('pTesto').focus(); };
+
+  /* ---------------- promemoria ---------------- */
+  function disegnaPromemoria() {
+    var l = promemoriaTutti();
+    $('pLista').innerHTML = l.length ? l.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria aperto</p>';
+  }
+  $('btnSalvaProm').onclick = function () {
+    var p = { id: 'P' + Date.now() + sess.sigla, matricola: normM($('pMatricola').value), testo: $('pTesto').value.trim(), scadenzaData: $('pData').value, scadenzaOre: $('pOre').value };
+    $('pErrore').textContent = '';
+    if (!p.testo) { $('pErrore').textContent = 'Scrivi cosa ricordare'; return; }
+    idb.put('coda', { tipo: 'salvaPromemoria', dati: p, creato: new Date().toISOString() }).then(caricaLocale).then(function () {
+      $('pMatricola').value = ''; $('pTesto').value = ''; $('pData').value = ''; $('pOre').value = '';
+      toast('Promemoria aggiunto'); aggiornaStato(); aggiornaVista(); sincronizza(false);
+    });
+  };
+  function chiudiPromemoria(id) {
+    if (!confirm('Segnare il promemoria come fatto?')) return;
+    var inCoda = coda.filter(function (c) { return c.tipo === 'salvaPromemoria' && c.dati.id === id; })[0];
+    var op = inCoda ? idb.del('coda', inCoda.id) : idb.put('coda', { tipo: 'chiudiPromemoria', dati: { id: id }, creato: new Date().toISOString() });
+    op.then(caricaLocale).then(function () { aggiornaStato(); aggiornaVista(); sincronizza(false); });
+  }
+
+  /* ---------------- avvio ---------------- */
+  $('btnIndietro').onclick = function () { history.back(); };
+  $('statoRete').onclick = function () { sincronizza(true); };
+  window.addEventListener('online', function () { aggiornaStato(); sincronizza(false); });
+  window.addEventListener('offline', aggiornaStato);
+  setInterval(function () { if (coda.length) sincronizza(false); }, 120000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) sincronizza(false); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+  caricaLocale().then(function () {
+    if (sess && !sess.chiave) { localStorage.removeItem('vp_sess'); sess = null; }
+    if (sess) { pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); aggiornaStato(); blocca(); sincronizza(false); }
+    else { pila = ['login']; mostra('login'); aggiornaStato(); }
+  });
+})();

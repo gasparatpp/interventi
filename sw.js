@@ -1,5 +1,5 @@
 // Tiene l'app sul telefono così si apre anche senza campo.
-var CACHE = 'interventi-vp-v4';
+var CACHE = 'interventi-vp-v5';
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'logo-penta.png', 'logo-trucks.png'];

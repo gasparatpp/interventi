@@ -302,7 +302,7 @@
 
   /* ---------------- navigazione ---------------- */
   var pila = [];
-  var TITOLI = { login: 'Interventi', scelta: 'Interventi', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria' };
+  var TITOLI = { login: 'Interventi Gasparato', scelta: 'Interventi Gasparato', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria' };
   function vai(v, sostituisci) {
     if (!sostituisci && pila[pila.length - 1] !== v) { pila.push(v); history.pushState({ v: v }, ''); }
     else if (sostituisci) pila[pila.length - 1] = v;

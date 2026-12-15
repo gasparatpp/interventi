@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; frame-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#1c3d5a">
-<title>Interventi Volvo Penta</title>
+<title>Interventi Volvo Penta e Trucks</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icona-192.png">
 <link rel="apple-touch-icon" href="icona-192.png">
@@ -35,9 +35,17 @@
     </div>
   </section>
 
+  <!-- SCELTA SEZIONE -->
+  <section id="v-scelta" class="vista">
+    <p class="saluto">Quale sezione vuoi aprire?</p>
+    <button class="grande primario settore-p" data-settore="P">Volvo Penta<br><small>motori: matricola e ore</small></button>
+    <button class="grande primario settore-t" data-settore="T">Volvo Trucks<br><small>camion: targa e km</small></button>
+    <label class="check"><input id="scRicorda" type="checkbox"> Apri sempre la sezione che scelgo (si può cambiare dalla pagina iniziale)</label>
+  </section>
+
   <!-- HOME -->
   <section id="v-home" class="vista">
-    <p class="saluto">Ciao <b id="hNome"></b></p>
+    <p class="saluto">Ciao <b id="hNome"></b> · <span id="hSettore" class="settore-nome"></span></p>
     <div id="hCoda" class="avviso" hidden></div>
     <button class="grande primario" data-vai="nuovo">+ Nuovo intervento</button>
     <button class="grande" data-vai="storico">Storico e ricerca</button>
@@ -46,7 +54,8 @@
     <div id="hScadenze" class="lista"></div>
     <h3>Ultimi interventi</h3>
     <div id="hUltimi" class="lista"></div>
-    <p class="piccolo"><button id="btnEsci" class="link">Disattiva questo telefono</button> · <span id="hVersione"></span></p>
+    <button id="btnCambiaSettore" class="grande cambia"></button>
+    <p class="piccolo"><button id="btnScelta" class="link">Sezione preferita</button> · <button id="btnEsci" class="link">Disattiva questo telefono</button> · <span id="hVersione"></span></p>
   </section>
 
   <!-- NUOVO INTERVENTO -->
@@ -56,12 +65,12 @@
         <label>Commessa <input id="nCommessa" readonly></label>
         <label>Data <input id="nData" type="date"></label>
       </div>
-      <label>Matricola motore *
+      <label><span data-et="chiaveLunga">Matricola motore</span> *
         <input id="nMatricola" list="dlMatricole" autocapitalize="characters" autocomplete="off">
       </label>
       <div id="nInfoMotore" class="info" hidden></div>
-      <label>Tipo motore <input id="nTipo" list="dlTipi" autocapitalize="characters" autocomplete="off"></label>
-      <label>Ore motore <input id="nOre" type="number" inputmode="numeric" min="0"></label>
+      <label><span data-et="tipo">Tipo motore</span> <input id="nTipo" list="dlTipi" autocapitalize="characters" autocomplete="off"></label>
+      <label><span data-et="mis">Ore motore</span> <input id="nOre" type="number" inputmode="numeric" min="0"></label>
       <label>Cliente (ragione sociale) <input id="nCliente" list="dlClienti" autocomplete="off"></label>
       <label>Indirizzo cliente <input id="nIndirizzo" autocomplete="off"></label>
     </div>
@@ -126,7 +135,7 @@
   <section id="v-storico" class="vista">
     <input id="sCerca" type="search" placeholder="Cerca matricola, cliente, commessa, testo...">
     <div class="schede-tab">
-      <button data-tab="motori" class="attivo">Motori</button>
+      <button data-tab="motori" class="attivo" data-et="plurale">Motori</button>
       <button data-tab="interventi">Interventi</button>
       <button data-tab="clienti">Clienti</button>
     </div>
@@ -148,11 +157,11 @@
   <section id="v-promemoria" class="vista">
     <div class="scheda">
       <h3>Nuovo promemoria</h3>
-      <label>Matricola (vuota = promemoria generale) <input id="pMatricola" list="dlMatricole" autocapitalize="characters"></label>
+      <label><span data-et="chiave">Matricola</span> (vuota = promemoria generale) <input id="pMatricola" list="dlMatricole" autocapitalize="characters"></label>
       <label>Cosa ricordare * <input id="pTesto" placeholder="es. tagliando 500 ore, cambio cinghia..."></label>
       <div class="riga2">
         <label>Entro la data <input id="pData" type="date"></label>
-        <label>Oppure a ore motore <input id="pOre" type="number" inputmode="numeric"></label>
+        <label><span id="pOreEt">Oppure a ore motore</span> <input id="pOre" type="number" inputmode="numeric"></label>
       </div>
       <button id="btnSalvaProm" class="primario">Aggiungi</button>
       <p id="pErrore" class="errore"></p>

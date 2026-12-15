@@ -11,11 +11,16 @@ window.CONFIG = {
     nome: 'Officina Gasparato C&F SRL',
     righe: [
       'Via XXV Aprile 9 - 31020 Villorba (TV)',
-      'P.IVA 00208990267',
-      'Assistenza Volvo Penta Industriale'
+      'P.IVA 00208990267'
     ],
     // logo facoltativo: metti il file logo.png nella cartella e scrivi 'logo.png'
     logo: ''
+  },
+
+  // Riga aggiunta sotto i dati dell'officina, diversa per le due sezioni
+  RIGA_SEZIONE: {
+    P: 'Assistenza Volvo Penta Industriale',
+    T: 'Assistenza Gasparato C&F SRL'
   },
 
   // Frase stampata sopra le firme

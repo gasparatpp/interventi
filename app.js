@@ -1,7 +1,7 @@
-/* Interventi Volvo Penta - app per telefono e PC (funziona anche senza campo) */
+/* Interventi Volvo Penta e Volvo Trucks - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.2';
+  var VERSIONE = '1.3';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -38,8 +38,42 @@
 
   /* ---------------- stato ---------------- */
   var sess = JSON.parse(localStorage.getItem('vp_sess') || 'null');
-  var dati = { clienti: [], motori: [], interventi: [], promemoria: [] };
-  var rapportiLocali = [];
+  var dati = { clienti: [], motori: [], interventi: [], promemoria: [] };  // dati della sezione aperta
+  var archivio = archivioVuoto();  // tutte e due le sezioni
+  var rapportiLocali = [];  // rapporti della sezione aperta
+  var rapportiTutti = [];
+
+  // due sezioni: P = Volvo Penta (motori, ore), T = Volvo Trucks (camion, targa, km)
+  var SET = {
+    P: { nome: 'Volvo Penta', chiave: 'Matricola', chiaveLunga: 'Matricola motore', tipo: 'Tipo motore', mis: 'Ore motore', unita: 'ore',
+         ultime: 'Ultime ore', oggetto: 'motore', Oggetto: 'Motore', plurale: 'Motori', pluraleMin: 'motori', riquadro: 'MOTORE', soglia: 25, pref: '' },
+    T: { nome: 'Volvo Trucks', chiave: 'Targa', chiaveLunga: 'Targa', tipo: 'Modello', mis: 'Km', unita: 'km',
+         ultime: 'Ultimi km', oggetto: 'veicolo', Oggetto: 'Veicolo', plurale: 'Veicoli', pluraleMin: 'veicoli', riquadro: 'VEICOLO', soglia: 2000, pref: 'T-' }
+  };
+  var settore = localStorage.getItem('vp_pref') || '';  // sezione aperta ('' = ancora da scegliere)
+  function S() { return settore === 'T' ? 'T' : 'P'; }
+  function ST(x) { return SET[x === 'T' ? 'T' : 'P']; }
+  function archivioVuoto() {
+    var v = function () { return { motori: [], interventi: [], promemoria: [], ultimoNumero: 0 }; };
+    return { clienti: [], P: v(), T: v() };
+  }
+  // i camion arrivano dal Foglio con targa/modello/km: li porto ai nomi usati nell'app
+  function mappaTrucks(t) {
+    t = t || {};
+    return {
+      ultimoNumero: t.ultimoNumero || 0,
+      motori: (t.veicoli || []).map(function (v) { return Object.assign({}, v, { Matricola: v.Targa, TipoMotore: v.Modello, UltimeOre: v.UltimiKm }); }),
+      interventi: (t.interventi || []).map(function (i) { return Object.assign({}, i, { Matricola: i.Targa, TipoMotore: i.Modello, OreMotore: i.Km }); }),
+      promemoria: (t.promemoria || []).map(function (p) { return Object.assign({}, p, { Matricola: p.Targa, ScadenzaOre: p.ScadenzaKm }); })
+    };
+  }
+  function vistaSettore() {
+    var x = archivio[S()] || archivioVuoto().P;
+    dati = { clienti: archivio.clienti || [], motori: x.motori || [], interventi: x.interventi || [], promemoria: x.promemoria || [],
+      ultimoNumero: x.ultimoNumero || 0, minutiPin: archivio.minutiPin, aggiornato: archivio.aggiornato };
+    ultimoNumeroServer = dati.ultimoNumero;
+    rapportiLocali = rapportiTutti.filter(function (r) { return (r.settore || 'P') === S(); });
+  }
   var coda = [];
   var ultimoNumeroServer = 0;
   var form = null;            // intervento in compilazione
@@ -50,7 +84,7 @@
   function serverUrl() { return (sess && sess.server) || CFG.SERVER_URL || ''; }
   function oggi() { var d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
   function piuGiorni(n) { var d = new Date(Date.now() + n * 86400000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
-  function normM(m) { return String(m || '').toUpperCase().replace(/\s+/g, ''); }
+  function normM(m) { return S() === 'T' ? String(m || '').toUpperCase().replace(/[^A-Z0-9]/g, '') : String(m || '').toUpperCase().replace(/\s+/g, ''); }
   function normT(t) { return String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function dataIt(iso) { if (!iso) return ''; var p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso; }
@@ -80,7 +114,7 @@
     return { Commessa: r.commessa, Data: r.data, Tecnico: r.tecnico, Matricola: normM(r.matricola), TipoMotore: r.tipoMotore,
       Cliente: r.cliente, IndirizzoCliente: r.indirizzoCliente, OreMotore: r.oreMotore, LavoriEseguiti: r.lavori,
       NoteInterne: r.noteInterne, LuogoIntervento: r.luogo, Lat: r.lat, Lon: r.lon, NumFoto: String((r.foto || []).length),
-      LinkPDF: r.linkPdf || '', _locale: true, _inviato: !!r.inviato };
+      LinkPDF: r.linkPdf || '', _locale: true, _inviato: !!r.inviato, _settore: r.settore || 'P' };
   }
   function motoriTutti() {
     var mappa = {};
@@ -106,7 +140,7 @@
   function clientiTutti() {
     var mappa = {};
     dati.clienti.forEach(function (c) { mappa[normT(c.RagioneSociale)] = Object.assign({}, c); });
-    rapportiLocali.forEach(function (r) {
+    rapportiTutti.forEach(function (r) {
       var k = normT(r.cliente); if (!k) return;
       if (!mappa[k]) mappa[k] = { RagioneSociale: r.cliente, Indirizzo: r.indirizzoCliente };
       else if (r.indirizzoCliente && !r.inviato) mappa[k].Indirizzo = r.indirizzoCliente;
@@ -116,11 +150,12 @@
   }
   function promemoriaTutti() {
     var chiusi = {};
-    coda.forEach(function (c) { if (c.tipo === 'chiudiPromemoria') chiusi[c.dati.id] = 1; });
+    var mia = function (c) { return (c.dati.settore || 'P') === S(); };
+    coda.forEach(function (c) { if (c.tipo === 'chiudiPromemoria' && mia(c)) chiusi[c.dati.id] = 1; });
     var lista = dati.promemoria.slice();
     var visti = {}; lista.forEach(function (p) { visti[p.ID] = 1; });
     coda.forEach(function (c) {
-      if (c.tipo === 'salvaPromemoria' && !visti[c.dati.id]) {
+      if (c.tipo === 'salvaPromemoria' && mia(c) && !visti[c.dati.id]) {
         lista.push({ ID: c.dati.id, Matricola: normM(c.dati.matricola), Testo: c.dati.testo, ScadenzaData: c.dati.scadenzaData, ScadenzaOre: c.dati.scadenzaOre, _locale: true });
       }
     });
@@ -134,11 +169,12 @@
         else motivi.push('entro il ' + dataIt(p.ScadenzaData));
       }
       if (p.ScadenzaOre) {
+        var st = ST(S()), u = ' ' + st.unita, ogg = ' (' + st.oggetto + ' a ';
         var ore = m ? Number(m.UltimeOre) || 0 : 0;
         var manc = Number(p.ScadenzaOre) - ore;
-        if (m && ore && manc <= 0) { stato = 'scaduto'; motivi.push('a ' + p.ScadenzaOre + ' ore (motore a ' + ore + ')'); }
-        else if (m && ore && manc <= 25) { if (stato !== 'scaduto') stato = 'vicino'; motivi.push('mancano ' + manc + ' ore'); }
-        else motivi.push('a ' + p.ScadenzaOre + ' ore' + (ore ? ' (motore a ' + ore + ')' : ''));
+        if (m && ore && manc <= 0) { stato = 'scaduto'; motivi.push('a ' + p.ScadenzaOre + u + ogg + ore + ')'); }
+        else if (m && ore && manc <= st.soglia) { if (stato !== 'scaduto') stato = 'vicino'; motivi.push('mancano ' + manc + u); }
+        else motivi.push('a ' + p.ScadenzaOre + u + (ore ? ogg + ore + ')' : ''));
       }
       return Object.assign({}, p, { _stato: stato, _motivi: motivi.join(', '), _motore: m });
     }).sort(function (a, b) {
@@ -148,9 +184,14 @@
 
   function caricaLocale() {
     return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda')]).then(function (r) {
-      if (r[0]) { dati = r[0]; ultimoNumeroServer = r[0].ultimoNumero || 0; }
-      rapportiLocali = r[1] || [];
+      var a = r[0];
+      // archivio della versione 1.2 (solo Volvo Penta): lo sposto nella sezione P
+      if (a && !a.P) a = { clienti: a.clienti || [], minutiPin: a.minutiPin, aggiornato: a.aggiornato,
+        P: { motori: a.motori || [], interventi: a.interventi || [], promemoria: a.promemoria || [], ultimoNumero: a.ultimoNumero || 0 }, T: archivioVuoto().T };
+      archivio = a || archivioVuoto();
+      rapportiTutti = r[1] || [];
       coda = r[2] || [];
+      vistaSettore();
     });
   }
 
@@ -169,7 +210,7 @@
         var corpo = {};
         if (el.tipo === 'salvaIntervento') corpo.intervento = el.dati;
         else if (el.tipo === 'salvaPromemoria') corpo.promemoria = el.dati;
-        else corpo.id = el.dati.id;
+        else { corpo.id = el.dati.id; corpo.settore = el.dati.settore || 'P'; }
         return api(el.tipo, corpo, el.tipo === 'salvaIntervento' ? 180 : 40).then(function (r) {
           if (!r.ok) { errore = r.errore; return; }
           var dopo = Promise.resolve();
@@ -191,9 +232,11 @@
       return api('sincronizza', {}, 60);
     }).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
-      dati = { clienti: r.clienti, motori: r.motori, interventi: r.interventi, promemoria: r.promemoria, ultimoNumero: r.ultimoNumero, minutiPin: r.minutiPin, aggiornato: new Date().toISOString() };
-      ultimoNumeroServer = r.ultimoNumero || 0;
-      return idb.put('kv', dati, 'dati').then(pulisciRapporti);
+      archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
+        P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
+        T: mappaTrucks(r.trucks) };
+      vistaSettore();
+      return idb.put('kv', archivio, 'dati').then(pulisciRapporti);
     }).then(function () {
       if (manuale) toast('Dati aggiornati');
     }).catch(function (e) {
@@ -221,9 +264,45 @@
     b.hidden = !sess;
   }
 
+  /* ---------------- sezione Volvo Penta / Volvo Trucks ---------------- */
+  // scrive le etichette giuste (matricola/targa, ore/km...) e cambia il colore della barra
+  function applicaSettore() {
+    var st = ST(S());
+    document.body.classList.toggle('trucks', S() === 'T');
+    document.querySelectorAll('[data-et]').forEach(function (el) { el.textContent = st[el.dataset.et]; });
+    $('sCerca').placeholder = 'Cerca ' + st.chiave.toLowerCase() + ', cliente, commessa, testo...';
+    $('btnNuovoSuMotore').textContent = '+ Nuovo intervento su questo ' + st.oggetto;
+    $('pOreEt').textContent = 'Oppure a ' + (S() === 'T' ? 'km' : 'ore motore');
+    $('nMatricola').setAttribute('autocapitalize', 'characters');
+    $('hSettore').textContent = st.nome;
+    $('btnCambiaSettore').textContent = 'Passa a ' + ST(S() === 'T' ? 'P' : 'T').nome;
+  }
+  function scegliSettore(x, ricorda) {
+    settore = x === 'T' ? 'T' : 'P';
+    if (ricorda) localStorage.setItem('vp_pref', settore);
+    else if (ricorda === false) localStorage.removeItem('vp_pref');
+    form = null; motoreAperto = ''; rapportoAperto = null; tabStorico = 'motori'; $('sCerca').value = '';
+    vistaSettore();
+    pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home');
+  }
+  function apriScelta() {
+    $('scRicorda').checked = !!localStorage.getItem('vp_pref');
+    vai('scelta');
+  }
+  // dopo l'attivazione o all'avvio: se c'è una sezione preferita si apre quella, altrimenti si sceglie
+  function avviaSezione() {
+    if (settore) { vistaSettore(); pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); }
+    else { pila = ['scelta']; history.replaceState({ v: 'scelta' }, ''); $('scRicorda').checked = false; mostra('scelta'); }
+  }
+  document.querySelectorAll('[data-settore]').forEach(function (b) {
+    b.onclick = function () { scegliSettore(b.dataset.settore, $('scRicorda').checked); };
+  });
+  $('btnCambiaSettore').onclick = function () { scegliSettore(S() === 'T' ? 'P' : 'T'); };
+  $('btnScelta').onclick = apriScelta;
+
   /* ---------------- navigazione ---------------- */
   var pila = [];
-  var TITOLI = { login: 'Interventi Volvo Penta', home: 'Interventi Volvo Penta', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', motore: 'Motore', promemoria: 'Promemoria' };
+  var TITOLI = { login: 'Interventi', scelta: 'Interventi', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria' };
   function vai(v, sostituisci) {
     if (!sostituisci && pila[pila.length - 1] !== v) { pila.push(v); history.pushState({ v: v }, ''); }
     else if (sostituisci) pila[pila.length - 1] = v;
@@ -231,8 +310,10 @@
   }
   function mostra(v) {
     document.querySelectorAll('.vista').forEach(function (s) { s.classList.toggle('attiva', s.id === 'v-' + v); });
-    $('titolo').textContent = v === 'motore' ? 'Motore ' + motoreAperto : v === 'rapporto' && rapportoAperto ? rapportoAperto.Commessa : TITOLI[v];
-    $('btnIndietro').hidden = v === 'home' || v === 'login';
+    applicaSettore();
+    $('titolo').textContent = v === 'motore' ? ST(S()).Oggetto + ' ' + motoreAperto : v === 'rapporto' && rapportoAperto ? rapportoAperto.Commessa
+      : v === 'home' ? 'Interventi ' + ST(S()).nome : v === 'nuovo' ? 'Nuovo intervento ' + (S() === 'T' ? 'Trucks' : 'Penta') : TITOLI[v];
+    $('btnIndietro').hidden = v === 'home' || v === 'login' || (v === 'scelta' && pila.length < 2);
     window.scrollTo(0, 0);
     aggiornaVista();
   }
@@ -299,7 +380,7 @@
         ultimoNumeroServer = r.ultimoNumero || 0;
         $('lCodice').value = ''; $('lPin').value = '';
         segnaAttivita();
-        pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home');
+        avviaSezione();
         sincronizza(true);
       });
     }).catch(function (e) {
@@ -355,7 +436,8 @@
     sess = null; bloccata = false;
     ['vp_sess', 'vp_errpin', 'vp_attivita'].forEach(function (k) { localStorage.removeItem(k); });
     Object.keys(localStorage).forEach(function (k) { if (k.indexOf('vp_num_') === 0) localStorage.removeItem(k); });
-    dati = { clienti: [], motori: [], interventi: [], promemoria: [] }; rapportiLocali = []; coda = []; form = null;
+    dati = { clienti: [], motori: [], interventi: [], promemoria: [] }; archivio = archivioVuoto(); rapportiLocali = []; rapportiTutti = []; coda = []; form = null;
+    localStorage.removeItem('vp_pref'); settore = '';
     return Promise.all(['kv', 'coda', 'rapporti'].map(function (st) { return tx(st, 'readwrite', function (s) { return s.clear(); }); }))
       .catch(function () {}).then(function () {
         $('blocco').hidden = true; pila = ['login']; mostra('login'); aggiornaStato();
@@ -386,13 +468,13 @@
   function htmlIntervento(i) {
     var stato = i._locale && !i._inviato ? '<span class="etichetta">da inviare</span>' : '';
     return '<button class="voce" data-commessa="' + esc(i.Commessa) + '"><b>' + esc(i.Commessa) + '</b> · ' + esc(dataIt(i.Data)) + stato +
-      '<div class="sub">' + esc(i.Matricola) + ' ' + esc(i.TipoMotore || '') + ' · ' + esc(i.Cliente || '') + (i.OreMotore ? ' · ' + esc(i.OreMotore) + ' ore' : '') + '</div>' +
+      '<div class="sub">' + esc(i.Matricola) + ' ' + esc(i.TipoMotore || '') + ' · ' + esc(i.Cliente || '') + (i.OreMotore ? ' · ' + esc(i.OreMotore) + ' ' + ST(S()).unita : '') + '</div>' +
       '<div class="testo">' + esc(String(i.LavoriEseguiti || '').slice(0, 160)) + (String(i.LavoriEseguiti || '').length > 160 ? '...' : '') + '</div></button>';
   }
   function htmlPromemoria(p) {
     return '<div class="voce ' + p._stato + '"><b>' + esc(p.Testo) + '</b>' + (p._locale ? '<span class="etichetta">da inviare</span>' : '') +
       '<div class="sub">' + (p.Matricola ? esc(p.Matricola) + (p._motore && p._motore.Cliente ? ' · ' + esc(p._motore.Cliente) : '') + ' · ' : 'Generale · ') + esc(p._motivi || 'senza scadenza') + '</div>' +
-      '<div class="azioni">' + (p.Matricola ? '<button data-motore="' + esc(p.Matricola) + '">Apri motore</button>' : '') +
+      '<div class="azioni">' + (p.Matricola ? '<button data-motore="' + esc(p.Matricola) + '">Apri ' + ST(S()).oggetto + '</button>' : '') +
       '<button data-chiudi-prom="' + esc(p.ID) + '">Fatto</button></div></div>';
   }
 
@@ -411,7 +493,7 @@
   /* ---------------- nuovo intervento ---------------- */
   function prossimoNumero() {
     var anno = String(new Date().getFullYear());
-    var pref = anno + '-' + sess.sigla + '-';
+    var pref = anno + '-' + ST(S()).pref + sess.sigla + '-';
     var max = Math.max(Number(localStorage.getItem('vp_num_' + pref)) || 0, ultimoNumeroServer || 0);
     interventiTutti().forEach(function (i) { if (String(i.Commessa).indexOf(pref) === 0) max = Math.max(max, Number(i.Commessa.slice(pref.length)) || 0); });
     return pref + String(max + 1).padStart(4, '0');
@@ -421,7 +503,7 @@
       foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: '', firmaCliente: '', firmatario: '' };
   }
   function apriNuovo(matricola) {
-    idb.get('kv', 'bozza').then(function (b) {
+    idb.get('kv', chiaveBozza()).then(function (b) {
       form = b && (b.matricola || b.lavori || (b.foto && b.foto.length)) && !matricola ? b : formVuoto();
       if (b && form === b) toast('Ho ripreso la bozza non salvata');
       if (matricola) applicaMotore(matricola, true);
@@ -440,7 +522,8 @@
     disegnaFoto(); disegnaPosizione(); disegnaFirme(); infoMotore();
   }
   var bozzaTimer;
-  function salvaBozza() { clearTimeout(bozzaTimer); bozzaTimer = setTimeout(function () { if (form) idb.put('kv', form, 'bozza'); }, 600); }
+  function chiaveBozza() { return S() === 'T' ? 'bozzaT' : 'bozza'; }
+  function salvaBozza() { clearTimeout(bozzaTimer); var k = chiaveBozza(); bozzaTimer = setTimeout(function () { if (form) idb.put('kv', form, k); }, 600); }
   var CAMPI = { nData: 'data', nMatricola: 'matricola', nTipo: 'tipoMotore', nOre: 'oreMotore', nCliente: 'cliente', nIndirizzo: 'indirizzoCliente', nLavori: 'lavori', nNote: 'noteInterne', nLuogo: 'luogo', nFirmatario: 'firmatario' };
   Object.keys(CAMPI).forEach(function (id) {
     $(id).addEventListener('input', function () { if (!form) return; form[CAMPI[id]] = this.value; salvaBozza(); });
@@ -463,11 +546,12 @@
     var box = $('nInfoMotore');
     var k = normM(form.matricola);
     var m = k && motoriTutti().filter(function (x) { return x.Matricola === k; })[0];
-    if (!m) { box.hidden = !k; box.textContent = k ? 'Motore nuovo: verrà aggiunto al database' : ''; return; }
+    var st = ST(S());
+    if (!m) { box.hidden = !k; box.textContent = k ? st.Oggetto + ' nuovo: verrà aggiunto al database' : ''; return; }
     var n = interventiTutti().filter(function (i) { return normM(i.Matricola) === k; }).length;
     var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
     box.hidden = false;
-    box.innerHTML = 'Motore conosciuto: ' + n + ' interventi, ultimo il ' + esc(dataIt(m.UltimoIntervento)) + (m.UltimeOre ? ' a ' + esc(m.UltimeOre) + ' ore' : '') +
+    box.innerHTML = st.Oggetto + ' conosciuto: ' + n + ' interventi, ultimo il ' + esc(dataIt(m.UltimoIntervento)) + (m.UltimeOre ? ' a ' + esc(m.UltimeOre) + ' ' + st.unita : '') +
       (pr.length ? '<br><b>Promemoria:</b> ' + pr.map(function (p) { return esc(p.Testo) + ' (' + esc(p._motivi || 'senza scadenza') + ')'; }).join('; ') : '');
   }
 
@@ -568,33 +652,33 @@
 
   $('btnAnnulla').onclick = function () {
     if ((form.lavori || form.foto.length || form.matricola) && !confirm('Cancellare questo intervento non salvato?')) return;
-    form = null; idb.del('kv', 'bozza'); indietro();
+    form = null; idb.del('kv', chiaveBozza()); indietro();
   };
 
   $('btnSalva').onclick = function () {
     var err = '';
     form.matricola = normM(form.matricola);
-    if (!form.matricola) err = 'Manca la matricola del motore';
+    if (!form.matricola) err = S() === 'T' ? 'Manca la targa' : 'Manca la matricola del motore';
     else if (!form.lavori.trim()) err = 'Descrivi i lavori eseguiti';
     $('nErrore').textContent = err;
     if (err) return;
     if (!form.firmaCliente && !confirm('Manca la firma del cliente. Salvare lo stesso?')) return;
     var btn = this; btn.disabled = true; btn.textContent = 'Creo il rapporto...';
     var r = Object.assign({}, form, {
-      commessa: prossimoNumero(), tecnico: sess.sigla, nomeTecnico: sess.nome || sess.sigla,
+      commessa: prossimoNumero(), tecnico: sess.sigla, nomeTecnico: sess.nome || sess.sigla, settore: S(),
       creato: new Date().toISOString(), inviato: false
     });
     var pref = r.commessa.slice(0, r.commessa.lastIndexOf('-') + 1);
     localStorage.setItem('vp_num_' + pref, String(Number(r.commessa.slice(pref.length))));
     creaPdf(r).then(function (pdf) {
       r.pdf = pdf;
-      var perServer = { commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
+      var perServer = { settore: r.settore, commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
         cliente: r.cliente, indirizzoCliente: r.indirizzoCliente, lavori: r.lavori, noteInterne: r.noteInterne, firmatario: r.firmatario,
         lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf };
       return idb.put('rapporti', r).then(function () { return idb.put('coda', { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }); });
     }).then(function () {
       form = null;
-      return idb.del('kv', 'bozza');
+      return idb.del('kv', chiaveBozza());
     }).then(caricaLocale).then(function () {
       apriRapporto(r.commessa, true);
       sincronizza(false);
@@ -620,7 +704,10 @@
       var J = window.jspdf.jsPDF;
       var doc = new J({ unit: 'mm', format: 'a4', compress: true });
       var M = 15, W = 210, H = 297, y = M, larg = W - 2 * M;
-      var az = CFG.AZIENDA || { nome: '', righe: [] };
+      var st = ST(r.settore);
+      var az0 = CFG.AZIENDA || { nome: '', righe: [] };
+      var rigaSet = (CFG.RIGA_SEZIONE || {})[r.settore === 'T' ? 'T' : 'P'];
+      var az = { nome: az0.nome, righe: (az0.righe || []).concat(rigaSet ? [rigaSet] : []) };
       function nuovaPagina(spazio) { if (y + spazio > H - 18) { doc.addPage(); y = M; return true; } return false; }
 
       // intestazione
@@ -650,7 +737,7 @@
         return yy;
       }
       var y1 = riquadro(M, 'CLIENTE', [['Ragione sociale', r.cliente], ['Indirizzo', r.indirizzoCliente]]);
-      var y2 = riquadro(M + larg / 2 + 3, 'MOTORE', [['Matricola', r.matricola], ['Tipo motore', r.tipoMotore], ['Ore motore', r.oreMotore]]);
+      var y2 = riquadro(M + larg / 2 + 3, st.riquadro, [[st.chiave, r.matricola], [st.tipo, r.tipoMotore], [st.mis, r.oreMotore]]);
       y = Math.max(y1, y2) + 2;
       var luogo = [r.luogo, r.lat ? 'GPS ' + r.lat + ', ' + r.lon : ''].filter(Boolean).join(' - ');
       doc.setFont('helvetica', 'normal'); doc.setTextColor(100); doc.text('Luogo intervento', M, y);
@@ -698,7 +785,7 @@
       var tot = doc.getNumberOfPages();
       for (var i = 1; i <= tot; i++) {
         doc.setPage(i); doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(120);
-        doc.text('Rapporto ' + r.commessa + ' del ' + dataIt(r.data) + ' - Matricola ' + r.matricola, M, H - 8);
+        doc.text('Rapporto ' + r.commessa + ' del ' + dataIt(r.data) + ' - ' + st.chiave + ' ' + r.matricola, M, H - 8);
         doc.text('Pagina ' + i + ' di ' + tot, W - M, H - 8, { align: 'right' });
       }
       return doc.output('datauristring');
@@ -734,15 +821,16 @@
     var i = rapportoAperto, loc = rapportoLocale;
     $('rTitolo').textContent = (appenaCreato ? 'Rapporto creato: ' : 'Intervento ') + i.Commessa;
     var inviato = !loc || loc.inviato;
-    $('rStato').textContent = inviato ? 'Salvato nel database e nella cartella Drive del motore.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.';
+    var st = ST(S());
+    $('rStato').textContent = inviato ? 'Salvato nel database e nella cartella Drive del ' + st.oggetto + '.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.';
     var luogo = i.LuogoIntervento || (loc && (loc.luogoServer || loc.luogo)) || '';
     var mappa = i.Lat ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + esc(i.Lat) + ',' + esc(i.Lon) + '">apri mappa</a>' : '';
     $('rDettaglio').innerHTML = '<dl>' +
       '<dt>Data</dt><dd>' + esc(dataIt(i.Data)) + '</dd>' +
       '<dt>Tecnico</dt><dd>' + esc(i.Tecnico) + '</dd>' +
-      '<dt>Matricola</dt><dd><a href="#" data-motore="' + esc(normM(i.Matricola)) + '">' + esc(i.Matricola) + '</a></dd>' +
-      '<dt>Tipo motore</dt><dd>' + esc(i.TipoMotore) + '</dd>' +
-      '<dt>Ore motore</dt><dd>' + esc(i.OreMotore) + '</dd>' +
+      '<dt>' + st.chiave + '</dt><dd><a href="#" data-motore="' + esc(normM(i.Matricola)) + '">' + esc(i.Matricola) + '</a></dd>' +
+      '<dt>' + st.tipo + '</dt><dd>' + esc(i.TipoMotore) + '</dd>' +
+      '<dt>' + st.mis + '</dt><dd>' + esc(i.OreMotore) + '</dd>' +
       '<dt>Cliente</dt><dd>' + esc(i.Cliente) + '<br>' + esc(i.IndirizzoCliente) + '</dd>' +
       '<dt>Luogo</dt><dd>' + esc(luogo) + ' ' + mappa + '</dd>' +
       '<dt>Lavori</dt><dd>' + esc(i.LavoriEseguiti) + '</dd>' +
@@ -756,7 +844,7 @@
   }
   $('btnCondividi').onclick = function () {
     var f = pdfFile(rapportoLocale);
-    var testo = 'Rapporto di intervento ' + rapportoLocale.commessa + ' - motore ' + rapportoLocale.matricola;
+    var testo = 'Rapporto di intervento ' + rapportoLocale.commessa + ' - ' + ST(rapportoLocale.settore).oggetto + ' ' + rapportoLocale.matricola;
     if (navigator.canShare && navigator.canShare({ files: [f] })) {
       navigator.share({ files: [f], title: f.name, text: testo }).catch(function (e) { if (e.name !== 'AbortError') toast('Invio non riuscito: ' + e.message); });
     } else {
@@ -791,7 +879,7 @@
       var mot = motoriTutti().filter(function (m) { return !q || contiene(m.Matricola, qn) || contiene(m.TipoMotore, qn) || contiene(m.Cliente, qn); });
       html = mot.map(function (m) {
         return '<button class="voce" data-motore="' + esc(m.Matricola) + '"><b>' + esc(m.Matricola) + '</b> ' + esc(m.TipoMotore || '') +
-          '<div class="sub">' + esc(m.Cliente || '') + (m.UltimeOre ? ' · ' + esc(m.UltimeOre) + ' ore' : '') + (m.UltimoIntervento ? ' · ultimo ' + esc(dataIt(m.UltimoIntervento)) : '') + '</div></button>';
+          '<div class="sub">' + esc(m.Cliente || '') + (m.UltimeOre ? ' · ' + esc(m.UltimeOre) + ' ' + ST(S()).unita : '') + (m.UltimoIntervento ? ' · ultimo ' + esc(dataIt(m.UltimoIntervento)) : '') + '</div></button>';
       }).join('');
     } else if (tabStorico === 'interventi') {
       html = interventiTutti().filter(function (i) {
@@ -801,7 +889,7 @@
       var mot2 = motoriTutti();
       html = clientiTutti().filter(function (c) { return contiene(c.RagioneSociale, qn) || contiene(c.Indirizzo, qn); }).map(function (c) {
         var n = mot2.filter(function (m) { return normT(m.Cliente) === normT(c.RagioneSociale); }).length;
-        return '<button class="voce" data-cliente="' + esc(c.RagioneSociale) + '"><b>' + esc(c.RagioneSociale) + '</b><div class="sub">' + esc(c.Indirizzo || '') + ' · ' + n + ' motori</div></button>';
+        return '<button class="voce" data-cliente="' + esc(c.RagioneSociale) + '"><b>' + esc(c.RagioneSociale) + '</b><div class="sub">' + esc(c.Indirizzo || '') + ' · ' + n + ' ' + ST(S()).pluraleMin + '</div></button>';
       }).join('');
     }
     $('sLista').innerHTML = html || '<p class="vuoto">Nessun risultato</p>';
@@ -811,9 +899,10 @@
   function disegnaMotore() {
     var k = normM(motoreAperto);
     var m = motoriTutti().filter(function (x) { return x.Matricola === k; })[0] || { Matricola: k };
-    $('titolo').textContent = 'Motore ' + k;
-    $('mDati').innerHTML = '<dl><dt>Matricola</dt><dd><b>' + esc(m.Matricola) + '</b></dd><dt>Tipo</dt><dd>' + esc(m.TipoMotore || '') + '</dd>' +
-      '<dt>Cliente</dt><dd>' + esc(m.Cliente || '') + '<br>' + esc(m.Indirizzo || '') + '</dd><dt>Ultime ore</dt><dd>' + esc(m.UltimeOre || '-') + '</dd>' +
+    var st = ST(S());
+    $('titolo').textContent = st.Oggetto + ' ' + k;
+    $('mDati').innerHTML = '<dl><dt>' + st.chiave + '</dt><dd><b>' + esc(m.Matricola) + '</b></dd><dt>' + st.tipo + '</dt><dd>' + esc(m.TipoMotore || '') + '</dd>' +
+      '<dt>Cliente</dt><dd>' + esc(m.Cliente || '') + '<br>' + esc(m.Indirizzo || '') + '</dd><dt>' + st.ultime + '</dt><dd>' + esc(m.UltimeOre || '-') + '</dd>' +
       '<dt>Ultimo intervento</dt><dd>' + esc(dataIt(m.UltimoIntervento)) + '</dd>' +
       (m.CartellaLink ? '<dt>Cartella</dt><dd><a target="_blank" rel="noopener" href="' + esc(m.CartellaLink) + '">Apri cartella Drive</a></dd>' : '') + '</dl>';
     var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
@@ -832,7 +921,7 @@
     $('pLista').innerHTML = l.length ? l.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria aperto</p>';
   }
   $('btnSalvaProm').onclick = function () {
-    var p = { id: 'P' + Date.now() + sess.sigla, matricola: normM($('pMatricola').value), testo: $('pTesto').value.trim(), scadenzaData: $('pData').value, scadenzaOre: $('pOre').value };
+    var p = { id: (S() === 'T' ? 'PT' : 'P') + Date.now() + sess.sigla, settore: S(), matricola: normM($('pMatricola').value), testo: $('pTesto').value.trim(), scadenzaData: $('pData').value, scadenzaOre: $('pOre').value };
     $('pErrore').textContent = '';
     if (!p.testo) { $('pErrore').textContent = 'Scrivi cosa ricordare'; return; }
     idb.put('coda', { tipo: 'salvaPromemoria', dati: p, creato: new Date().toISOString() }).then(caricaLocale).then(function () {
@@ -843,7 +932,7 @@
   function chiudiPromemoria(id) {
     if (!confirm('Segnare il promemoria come fatto?')) return;
     var inCoda = coda.filter(function (c) { return c.tipo === 'salvaPromemoria' && c.dati.id === id; })[0];
-    var op = inCoda ? idb.del('coda', inCoda.id) : idb.put('coda', { tipo: 'chiudiPromemoria', dati: { id: id }, creato: new Date().toISOString() });
+    var op = inCoda ? idb.del('coda', inCoda.id) : idb.put('coda', { tipo: 'chiudiPromemoria', dati: { id: id, settore: S() }, creato: new Date().toISOString() });
     op.then(caricaLocale).then(function () { aggiornaStato(); aggiornaVista(); sincronizza(false); });
   }
 
@@ -859,7 +948,7 @@
 
   caricaLocale().then(function () {
     if (sess && !sess.chiave) { localStorage.removeItem('vp_sess'); sess = null; }
-    if (sess) { pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); aggiornaStato(); controllaBlocco(); sincronizza(false); }
+    if (sess) { avviaSezione(); aggiornaStato(); controllaBlocco(); sincronizza(false); }
     else { pila = ['login']; mostra('login'); aggiornaStato(); }
   });
 })();

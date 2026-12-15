@@ -1,7 +1,7 @@
 /* Interventi Volvo Penta - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.1';
+  var VERSIONE = '1.2';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -191,7 +191,7 @@
       return api('sincronizza', {}, 60);
     }).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
-      dati = { clienti: r.clienti, motori: r.motori, interventi: r.interventi, promemoria: r.promemoria, ultimoNumero: r.ultimoNumero, aggiornato: new Date().toISOString() };
+      dati = { clienti: r.clienti, motori: r.motori, interventi: r.interventi, promemoria: r.promemoria, ultimoNumero: r.ultimoNumero, minutiPin: r.minutiPin, aggiornato: new Date().toISOString() };
       ultimoNumeroServer = r.ultimoNumero || 0;
       return idb.put('kv', dati, 'dati').then(pulisciRapporti);
     }).then(function () {
@@ -315,7 +315,9 @@
   function controllaBlocco() {
     if (!sess || !sess.pinHash || bloccata) return;
     var ultima = Number(localStorage.getItem('vp_attivita') || 0);
-    if (Date.now() - ultima > (CFG.MINUTI_BLOCCO || 20) * 60000) blocca();
+    // i minuti si decidono nel Foglio (Impostazioni > MinutiPin); senza dati vale config.js
+    var minuti = Number(dati && dati.minutiPin) || CFG.MINUTI_BLOCCO || 20;
+    if (Date.now() - ultima > minuti * 60000) blocca();
   }
   function blocca() {
     bloccata = true;
@@ -857,7 +859,7 @@
 
   caricaLocale().then(function () {
     if (sess && !sess.chiave) { localStorage.removeItem('vp_sess'); sess = null; }
-    if (sess) { pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); aggiornaStato(); blocca(); sincronizza(false); }
+    if (sess) { pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); aggiornaStato(); controllaBlocco(); sincronizza(false); }
     else { pila = ['login']; mostra('login'); aggiornaStato(); }
   });
 })();

@@ -87,5 +87,12 @@ body.trucks .voce b { color: #3b4a3f; }
 body.trucks .settore-nome { color: #3b4a3f; }
 #v-scelta .grande { min-height: 90px; flex-direction: column; font-size: 20px; }
 #v-scelta small { font-weight: 400; font-size: 14px; opacity: .85; }
-#v-scelta .settore-t { background: #3b4a3f; border-color: #3b4a3f; }
+#v-scelta .logo { min-height: 130px; background: #fff; color: #1d2430; border: 2px solid #c9d1db; border-bottom-width: 8px; gap: 8px; }
+#v-scelta .settore-p { border-bottom-color: var(--blu); }
+#v-scelta .settore-t { border-bottom-color: #3b4a3f; }
+#v-scelta .logo img { display: block; height: auto; max-width: 80%; }
+#v-scelta .logo-p { width: 190px; }
+#v-scelta .logo-t { width: 240px; }
+#v-scelta .sotto-logo { font-family: Georgia, 'Times New Roman', serif; font-weight: 700; font-size: 15px; letter-spacing: 10px; margin-right: -10px; }
+#v-scelta .logo:active { background: #eef2f6; }
 .grande.cambia { margin-top: 18px; color: var(--grigio); font-weight: 600; }

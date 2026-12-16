@@ -1,7 +1,7 @@
 /* Interventi Volvo Penta e Volvo Trucks - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.5';
+  var VERSIONE = '1.6';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -805,7 +805,8 @@
 
   $('btnAnnulla').onclick = function () {
     if ((form.lavori || form.foto.length || form.matricola) && !confirm('Cancellare questo intervento non salvato?')) return;
-    var annullata = form.id && form.caricataAgg ? form.id : '';
+    // se l'intervento può essere già arrivato a Google, lo cancello anche lì
+    var annullata = form.id && (form.caricataAgg || bozzaUtile(form)) ? form.id : '';
     clearTimeout(bozzaTimer);
     var chiave = chiaveBozza(form.id);
     form = null; idb.del('kv', chiave); indietro();

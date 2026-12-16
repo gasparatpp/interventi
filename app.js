@@ -1,7 +1,7 @@
 /* Interventi Volvo Penta e Volvo Trucks - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.3';
+  var VERSIONE = '1.4';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -189,6 +189,7 @@
       if (a && !a.P) a = { clienti: a.clienti || [], minutiPin: a.minutiPin, aggiornato: a.aggiornato,
         P: { motori: a.motori || [], interventi: a.interventi || [], promemoria: a.promemoria || [], ultimoNumero: a.ultimoNumero || 0 }, T: archivioVuoto().T };
       archivio = a || archivioVuoto();
+      archivio.bozze = archivio.bozze || [];
       rapportiTutti = r[1] || [];
       coda = r[2] || [];
       vistaSettore();
@@ -229,14 +230,16 @@
     };
     return passo().then(function () {
       if (errore) throw new Error(errore);
+      return caricaBozze();
+    }).then(function () {
       return api('sincronizza', {}, 60);
     }).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
       archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
         P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
-        T: mappaTrucks(r.trucks) };
+        T: mappaTrucks(r.trucks), bozze: r.bozze || [] };
       vistaSettore();
-      return idb.put('kv', archivio, 'dati').then(pulisciRapporti);
+      return idb.put('kv', archivio, 'dati').then(pulisciRapporti).then(controllaBozze);
     }).then(function () {
       if (manuale) toast('Dati aggiornati');
     }).catch(function (e) {
@@ -461,8 +464,25 @@
     var prom = promemoriaTutti().filter(function (p) { return p._stato !== 'ok'; });
     $('hNumProm').hidden = !prom.length; $('hNumProm').textContent = prom.length;
     $('hScadenze').innerHTML = prom.length ? prom.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria in scadenza</p>';
+    disegnaBozze();
     var ult = interventiTutti().slice(0, 5);
     $('hUltimi').innerHTML = ult.length ? ult.map(htmlIntervento).join('') : '<p class="vuoto">Ancora nessun intervento</p>';
+  }
+
+  function disegnaBozze() {
+    var sez = S();
+    idb.get('kv', chiaveBozza()).then(function (loc) {
+      var mia = loc && loc.id;
+      var l = (archivio.bozze || []).filter(function (b) { return b.Stato === 'APERTA' && (b.Settore || 'P') === sez && b.ID !== mia; })
+        .sort(function (a, b) { return String(b.Aggiornato).localeCompare(String(a.Aggiornato)); });
+      $('hBozze').hidden = !l.length;
+      $('hBozzeLista').innerHTML = l.map(function (b) {
+        var quando = b.Aggiornato ? new Date(b.Aggiornato).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+        return '<button class="voce" data-bozza="' + esc(b.ID) + '"><b>' + esc(b.Matricola || 'Senza ' + ST(sez).chiave.toLowerCase()) + '</b>' + (b.Cliente ? ' · ' + esc(b.Cliente) : '') +
+          '<div class="sub">iniziata su un altro dispositivo · aggiornata il ' + esc(quando) + (Number(b.NumFoto) ? ' · ' + esc(b.NumFoto) + ' foto' : '') + '</div>' +
+          (b.Riassunto ? '<div class="testo">' + esc(b.Riassunto) + '</div>' : '') + '</button>';
+      }).join('');
+    });
   }
 
   function htmlIntervento(i) {
@@ -479,7 +499,7 @@
   }
 
   document.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-vai],[data-commessa],[data-motore],[data-chiudi-prom],[data-cliente],[data-tab]');
+    var t = e.target.closest('[data-vai],[data-commessa],[data-motore],[data-chiudi-prom],[data-cliente],[data-tab],[data-bozza]');
     if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.vai) { if (t.dataset.vai === 'nuovo') apriNuovo(); else if (t.dataset.vai === 'home') { pila = ['home']; mostra('home'); } else vai(t.dataset.vai); }
@@ -488,6 +508,7 @@
     else if (t.dataset.chiudiProm) chiudiPromemoria(t.dataset.chiudiProm);
     else if (t.dataset.cliente) { $('sCerca').value = t.dataset.cliente; tabStorico = 'motori'; disegnaStorico(); }
     else if (t.dataset.tab) { tabStorico = t.dataset.tab; disegnaStorico(); }
+    else if (t.dataset.bozza) apriBozzaServer(t.dataset.bozza);
   });
 
   /* ---------------- nuovo intervento ---------------- */
@@ -500,12 +521,12 @@
   }
   function formVuoto() {
     return { data: oggi(), matricola: '', tipoMotore: '', oreMotore: '', cliente: '', indirizzoCliente: '', lavori: '', noteInterne: '',
-      foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: '', firmaCliente: '', firmatario: '' };
+      foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: '', firmaCliente: '', firmatario: '', id: nuovoId() };
   }
   function apriNuovo(matricola) {
     idb.get('kv', chiaveBozza()).then(function (b) {
-      form = b && (b.matricola || b.lavori || (b.foto && b.foto.length)) && !matricola ? b : formVuoto();
-      if (b && form === b) toast('Ho ripreso la bozza non salvata');
+      form = bozzaUtile(b) && !matricola ? b : formVuoto();
+      if (b && form === b) { toast('Ho ripreso la bozza non salvata'); if (!form.id) form.id = nuovoId(); }
       if (matricola) applicaMotore(matricola, true);
       vai('nuovo');
       mostraForm();
@@ -523,7 +544,107 @@
   }
   var bozzaTimer;
   function chiaveBozza() { return S() === 'T' ? 'bozzaT' : 'bozza'; }
-  function salvaBozza() { clearTimeout(bozzaTimer); var k = chiaveBozza(); bozzaTimer = setTimeout(function () { if (form) idb.put('kv', form, k); }, 600); }
+  function salvaBozza() {
+    clearTimeout(bozzaTimer); var k = chiaveBozza();
+    if (form) { form.agg = new Date().toISOString(); if (!form.id) form.id = nuovoId(); }
+    bozzaTimer = setTimeout(function () { if (form) idb.put('kv', form, k).then(pianificaCaricamento); }, 600);
+  }
+
+  /* ---------------- bozze su Google: iniziare sul telefono e finire sul PC ---------------- */
+  // la bozza resta sempre anche sul dispositivo; quando c'è campo ne mando una copia a Google
+  // (solo per lo stesso tecnico). Le foto si rimandano solo se sono cambiate.
+  function nuovoId() {
+    return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+  }
+  function bozzaUtile(b) { return !!(b && (b.matricola || b.lavori || (b.foto && b.foto.length))); }
+  function firmaFoto(b) { return (b.foto || []).length + ':' + (b.foto || []).map(function (f) { return String(f.d || '').length; }).join(','); }
+  var CHIAVI_BOZZA = { bozza: 'P', bozzaT: 'T' };
+  var caricaTimer, caricoInCorso = null;
+  function pianificaCaricamento() { clearTimeout(caricaTimer); caricaTimer = setTimeout(caricaBozze, 15000); }
+  function caricaBozze() {
+    if (!sess || !navigator.onLine) return Promise.resolve();
+    if (caricoInCorso) return caricoInCorso;
+    clearTimeout(caricaTimer);
+    caricoInCorso = Object.keys(CHIAVI_BOZZA).reduce(function (p, k) { return p.then(function () { return caricaBozza(k, false); }); }, Promise.resolve())
+      .catch(function () { /* senza campo riprovo alla prossima sincronizzazione */ })
+      .then(function () { caricoInCorso = null; });
+    return caricoInCorso;
+  }
+  function metaBozza(b, agg, sig, serverAgg) { b.caricataAgg = agg; b.fotoSig = sig; b.serverAgg = serverAgg; }
+  function caricaBozza(k, conFoto) {
+    return idb.get('kv', k).then(function (b) {
+      if (!bozzaUtile(b) || !b.id || !b.agg || b.caricataAgg === b.agg) return;
+      var sig = firmaFoto(b), invariate = !conFoto && b.fotoSig === sig;
+      var d = Object.assign({}, b);
+      delete d.caricataAgg; delete d.fotoSig; delete d.serverAgg;
+      if (invariate) d.foto = [];
+      return api('salvaBozza', { bozza: { id: b.id, settore: CHIAVI_BOZZA[k], dati: d, fotoInvariate: invariate } }, invariate ? 40 : 180).then(function (r) {
+        if (r && r.servonoFoto) return caricaBozza(k, true);
+        if (r && r.chiusa) return scartaBozzaLocale(k, b.id, 'Questo intervento è già stato salvato o annullato su un altro dispositivo');
+        if (!r || !r.ok) return;
+        if (form && form.id === b.id) metaBozza(form, b.agg, sig, r.aggiornato);
+        return idb.get('kv', k).then(function (cur) {
+          if (!cur || cur.id !== b.id) return;
+          metaBozza(cur, b.agg, sig, r.aggiornato);
+          return idb.put('kv', cur, k);
+        });
+      });
+    });
+  }
+  function scartaBozzaLocale(k, id, msg) {
+    return idb.get('kv', k).then(function (cur) {
+      if (!cur || cur.id !== id) return;
+      if (form && form.id === id) { form = null; if (vistaAttuale() === 'nuovo') { pila = ['home']; mostra('home'); } }
+      return idb.del('kv', k).then(function () { if (msg) toast(msg, 5000); });
+    });
+  }
+  // dopo la sincronizzazione: tolgo le bozze già finite altrove e prendo quelle cambiate su un altro dispositivo
+  function controllaBozze() {
+    var server = {};
+    (archivio.bozze || []).forEach(function (x) { server[x.ID] = x; });
+    return Object.keys(CHIAVI_BOZZA).reduce(function (p, k) {
+      return p.then(function () { return idb.get('kv', k); }).then(function (b) {
+        var s = b && b.id && server[b.id];
+        if (!s) return;
+        if (s.Stato !== 'APERTA') return scartaBozzaLocale(k, b.id, 'Un intervento non finito è stato salvato o annullato su un altro dispositivo');
+        var senzaModificheLocali = !b.agg || b.caricataAgg === b.agg;
+        if (s.Aggiornato > (b.serverAgg || '') && senzaModificheLocali) return scaricaBozza(k, b.id, true);
+      });
+    }, Promise.resolve()).catch(function () {});
+  }
+  function scaricaBozza(k, id, soloSeAperta) {
+    return api('leggiBozza', { id: id }, 120).then(function (r) {
+      if (!r.ok) { if (r.chiusa) return scartaBozzaLocale(k, id, ''); throw new Error(r.errore || 'Bozza non disponibile'); }
+      var n = r.bozza; n.id = id; if (!n.agg) n.agg = r.aggiornato;
+      metaBozza(n, n.agg, firmaFoto(n), r.aggiornato);
+      if (soloSeAperta && form && form.id === id && vistaAttuale() === 'nuovo') { form = n; mostraForm(); toast('Bozza aggiornata con le modifiche fatte sull\'altro dispositivo'); }
+      else if (form && form.id === id) form = n;
+      return idb.put('kv', n, k).then(function () { return n; });
+    });
+  }
+  function apriBozzaServer(id) {
+    if (!navigator.onLine) { toast('Per aprire una bozza da un altro dispositivo serve la connessione'); return; }
+    var k = chiaveBozza();
+    idb.get('kv', k).then(function (loc) {
+      if (bozzaUtile(loc) && loc.id !== id) {
+        if (!confirm('Su questo dispositivo c\'è già un intervento non finito' + (loc.matricola ? ' (' + loc.matricola + ')' : '') +
+          '. Lo metto tra le bozze su Google e apro quella scelta?')) return null;
+        if (!loc.id) { loc.id = nuovoId(); loc.agg = new Date().toISOString(); }
+        return idb.put('kv', loc, k).then(function () { return caricaBozza(k, false); }).then(function () { return idb.get('kv', k); }).then(function (dopo) {
+          if (dopo && dopo.caricataAgg !== dopo.agg) throw new Error('Non riesco a mettere da parte l\'intervento di questo dispositivo: riprova con più campo');
+          return true;
+        });
+      }
+      return true;
+    }).then(function (via) {
+      if (!via) return;
+      toast('Apro la bozza...', 8000);
+      return scaricaBozza(k, id, false).then(function (n) {
+        if (!n) { toast('Questa bozza è già stata salvata o annullata'); return sincronizza(false); }
+        form = n; vai('nuovo'); mostraForm(); toast('Bozza aperta: continua da qui');
+      });
+    }).catch(function (e) { toast(e.name === 'AbortError' ? 'Connessione troppo lenta, riprova' : e.message, 5000); });
+  }
   var CAMPI = { nData: 'data', nMatricola: 'matricola', nTipo: 'tipoMotore', nOre: 'oreMotore', nCliente: 'cliente', nIndirizzo: 'indirizzoCliente', nLavori: 'lavori', nNote: 'noteInterne', nLuogo: 'luogo', nFirmatario: 'firmatario' };
   Object.keys(CAMPI).forEach(function (id) {
     $(id).addEventListener('input', function () { if (!form) return; form[CAMPI[id]] = this.value; salvaBozza(); });
@@ -652,7 +773,9 @@
 
   $('btnAnnulla').onclick = function () {
     if ((form.lavori || form.foto.length || form.matricola) && !confirm('Cancellare questo intervento non salvato?')) return;
+    var annullata = form.id && form.caricataAgg ? form.id : '';
     form = null; idb.del('kv', chiaveBozza()); indietro();
+    if (annullata) idb.put('coda', { tipo: 'annullaBozza', dati: { id: annullata }, creato: new Date().toISOString() }).then(function () { sincronizza(false); });
   };
 
   $('btnSalva').onclick = function () {
@@ -674,7 +797,7 @@
       r.pdf = pdf;
       var perServer = { settore: r.settore, commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
         cliente: r.cliente, indirizzoCliente: r.indirizzoCliente, lavori: r.lavori, noteInterne: r.noteInterne, firmatario: r.firmatario,
-        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf };
+        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf, bozzaId: r.id || '' };
       return idb.put('rapporti', r).then(function () { return idb.put('coda', { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }); });
     }).then(function () {
       form = null;
@@ -942,7 +1065,7 @@
   window.addEventListener('online', function () { aggiornaStato(); sincronizza(false); });
   window.addEventListener('offline', aggiornaStato);
   setInterval(function () { if (coda.length) sincronizza(false); }, 120000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) sincronizza(false); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) sincronizza(false); else caricaBozze(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 

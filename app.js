@@ -1,7 +1,7 @@
-/* Interventi Volvo Penta e Volvo Trucks - app per telefono e PC (funziona anche senza campo) */
+/* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.6';
+  var VERSIONE = '1.7';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -306,7 +306,7 @@
 
   /* ---------------- navigazione ---------------- */
   var pila = [];
-  var TITOLI = { login: 'Interventi Gasparato', scelta: 'Interventi Gasparato', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria' };
+  var TITOLI = { login: 'Interventi esterni Gasparato', scelta: 'Interventi esterni Gasparato', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria' };
   function vai(v, sostituisci) {
     if (!sostituisci && pila[pila.length - 1] !== v) { pila.push(v); history.pushState({ v: v }, ''); }
     else if (sostituisci) pila[pila.length - 1] = v;

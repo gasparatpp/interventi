@@ -1,6 +1,6 @@
 {
-  "name": "Interventi Volvo Penta",
-  "short_name": "Interventi",
+  "name": "Interventi esterni Gasparato",
+  "short_name": "Interventi Gasparato",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.7';
+  var VERSIONE = '1.9';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -481,13 +481,15 @@
           NumFoto: (b.foto || []).length, Aggiornato: b.agg || '', dove: 'su questo dispositivo' };
       });
       (archivio.bozze || []).forEach(function (b) {
-        if (b.Stato === 'APERTA' && (b.Settore || 'P') === sez && !qui[b.ID]) righe.push(Object.assign({}, b, { dove: 'iniziato su un altro dispositivo' }));
+        if (b.Stato !== 'APERTA' || (b.Settore || 'P') !== sez || qui[b.ID]) return;
+        var altrui = b.Tecnico && b.Tecnico !== sess.sigla;
+        righe.push(Object.assign({}, b, { altrui: altrui, dove: altrui ? 'di ' + b.Tecnico + ' (solo lettura)' : 'iniziato su un altro dispositivo' }));
       });
       righe.sort(function (a, b) { return String(b.Aggiornato).localeCompare(String(a.Aggiornato)); });
       $('hBozze').hidden = !righe.length;
       $('hBozzeLista').innerHTML = righe.map(function (b) {
         var quando = b.Aggiornato ? new Date(b.Aggiornato).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-        return '<button class="voce bozza" data-bozza="' + esc(b.ID) + '"><b>' + esc(b.Matricola || 'Senza ' + ST(sez).chiave.toLowerCase()) + '</b>' + (b.Cliente ? ' · ' + esc(b.Cliente) : '') +
+        return '<button class="voce bozza" ' + (b.altrui ? 'data-bozza-altrui' : 'data-bozza') + '="' + esc(b.ID) + '"><b>' + esc(b.Matricola || 'Senza ' + ST(sez).chiave.toLowerCase()) + '</b>' + (b.Cliente ? ' · ' + esc(b.Cliente) : '') +
           '<div class="sub">' + esc(b.dove) + (quando ? ' · modificato il ' + esc(quando) : '') + (Number(b.NumFoto) ? ' · ' + esc(b.NumFoto) + ' foto' : '') + '</div>' +
           (b.Riassunto ? '<div class="testo">' + esc(b.Riassunto) + '</div>' : '') + '</button>';
       }).join('');
@@ -508,7 +510,7 @@
   }
 
   document.addEventListener('click', function (e) {
-    var t = e.target.closest('[data-vai],[data-commessa],[data-motore],[data-chiudi-prom],[data-cliente],[data-tab],[data-bozza]');
+    var t = e.target.closest('[data-vai],[data-commessa],[data-motore],[data-chiudi-prom],[data-cliente],[data-tab],[data-bozza],[data-bozza-altrui]');
     if (!t) return;
     if (t.tagName === 'A') e.preventDefault();
     if (t.dataset.vai) { if (t.dataset.vai === 'nuovo') apriNuovo(); else if (t.dataset.vai === 'home') { pila = ['home']; mostra('home'); } else vai(t.dataset.vai); }
@@ -518,6 +520,7 @@
     else if (t.dataset.cliente) { $('sCerca').value = t.dataset.cliente; tabStorico = 'motori'; disegnaStorico(); }
     else if (t.dataset.tab) { tabStorico = t.dataset.tab; disegnaStorico(); }
     else if (t.dataset.bozza) apriBozzaServer(t.dataset.bozza);
+    else if (t.dataset.bozzaAltrui) apriBozzaAltrui(t.dataset.bozzaAltrui);
   });
 
   /* ---------------- nuovo intervento ---------------- */
@@ -674,6 +677,42 @@
         if (!n) { toast('Questo intervento è già stato salvato o annullato'); return sincronizza(false); }
         apriBozzaLocale(n);
       });
+    }).catch(function (e) { toast(e.name === 'AbortError' ? 'Connessione troppo lenta, riprova' : e.message, 5000); });
+  }
+
+  // intervento non finito di un altro tecnico: lo vede chi è supervisore, solo in lettura
+  function apriBozzaAltrui(id) {
+    if (!navigator.onLine) { toast('Per vedere gli interventi degli altri tecnici serve la connessione'); return; }
+    var srv = (archivio.bozze || []).filter(function (b) { return b.ID === id; })[0] || {};
+    toast('Apro l\'intervento...', 8000);
+    api('leggiBozza', { id: id }, 90).then(function (r) {
+      if (!r.ok) { toast(r.chiusa ? 'Questo intervento è già stato salvato o annullato' : (r.errore || 'Intervento non trovato'), 5000); return sincronizza(false); }
+      $('toast').hidden = true;
+      var b = r.bozza, st = ST(S()), foto = b.foto || [];
+      rapportoAperto = null; rapportoLocale = null;
+      vai('rapporto');
+      $('titolo').textContent = 'Non finito';
+      $('rTitolo').textContent = 'Intervento non finito di ' + (srv.Tecnico || '');
+      $('rStato').textContent = 'Non ancora salvato: lo può completare solo il tecnico che l\'ha iniziato. Ultima modifica: ' +
+        (r.aggiornato ? new Date(r.aggiornato).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-') + '.';
+      $('rDettaglio').innerHTML = '<dl>' +
+        '<dt>Data</dt><dd>' + esc(dataIt(b.data)) + '</dd>' +
+        '<dt>Tecnico</dt><dd>' + esc(srv.Tecnico || '') + '</dd>' +
+        '<dt>' + st.chiave + '</dt><dd>' + esc(b.matricola) + '</dd>' +
+        '<dt>' + st.tipo + '</dt><dd>' + esc(b.tipoMotore) + '</dd>' +
+        '<dt>' + st.mis + '</dt><dd>' + esc(b.oreMotore) + '</dd>' +
+        '<dt>Cliente</dt><dd>' + esc(b.cliente) + '<br>' + esc(b.indirizzoCliente) + '</dd>' +
+        '<dt>Luogo</dt><dd>' + esc(b.luogo) + '</dd>' +
+        '<dt>Lavori</dt><dd>' + esc(b.lavori) + '</dd>' +
+        (b.noteInterne ? '<dt>Note interne</dt><dd class="nota-interna">' + esc(b.noteInterne) + '</dd>' : '') +
+        '<dt>Firme</dt><dd>Tecnico: ' + (b.firmaTecnico ? 'sì' : 'no') + ' · Cliente: ' + (b.firmaCliente ? 'sì' : 'no') + '</dd>' +
+        '<dt>Foto</dt><dd>' + foto.length + '</dd>' +
+        '</dl>' +
+        '<div class="griglia-foto">' + foto.map(function (f) {
+          var d = String(f && f.d || f || '');
+          return /^data:image\/(jpeg|png|webp);base64,/.test(d) ? '<div><img src="' + esc(d) + '" alt=""></div>' : '';
+        }).join('') + '</div>';
+      $('rAzioni').hidden = true; $('rLinkPdf').hidden = true;
     }).catch(function (e) { toast(e.name === 'AbortError' ? 'Connessione troppo lenta, riprova' : e.message, 5000); });
   }
 

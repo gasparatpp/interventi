@@ -13,14 +13,23 @@ window.CONFIG = {
       'Via XXV Aprile 9 - 31020 Villorba (TV)',
       'P.IVA 00208990267'
     ],
-    // logo facoltativo: metti il file logo.png nella cartella e scrivi 'logo.png'
-    logo: ''
+    // logo stampato in alto a sinistra (vuoto = nessun logo)
+    logo: 'icona-512.png'
   },
+
+  // Riga stampata in evidenza sotto i dati dell'officina (uguale per le due sezioni)
+  AUTORIZZAZIONE: 'Officina Autorizzata Volvo Trucks e Volvo Penta Service',
 
   // Riga aggiunta sotto i dati dell'officina, diversa per le due sezioni
   RIGA_SEZIONE: {
     P: 'Assistenza Volvo Penta',
     T: 'Assistenza Gasparato C&F SRL'
+  },
+
+  // Logo stampato in alto a destra, diverso per le due sezioni (vuoto = nessun logo)
+  LOGO_SEZIONE: {
+    P: 'logo-penta.png',
+    T: 'logo-trucks.png'
   },
 
   // Frase stampata sopra le firme

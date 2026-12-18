@@ -72,12 +72,13 @@
         <label>Data <input id="nData" type="date"></label>
       </div>
       <label><span data-et="chiaveLunga">Matricola motore</span> *
-        <input id="nMatricola" list="dlMatricole" autocapitalize="characters" autocomplete="off">
+        <input id="nMatricola" autocapitalize="characters" autocomplete="off">
       </label>
       <div id="nInfoMotore" class="info" hidden></div>
-      <label><span data-et="tipo">Tipo motore</span> <input id="nTipo" list="dlTipi" autocapitalize="characters" autocomplete="off"></label>
+      <label><span data-et="tipo">Tipo motore</span> <input id="nTipo" autocapitalize="characters" autocomplete="off"></label>
       <label><span data-et="mis">Ore motore</span> <input id="nOre" type="number" inputmode="numeric" min="0"></label>
-      <label>Cliente (ragione sociale) <input id="nCliente" list="dlClienti" autocomplete="off"></label>
+      <label>Cliente (ragione sociale) <input id="nCliente" autocomplete="off"></label>
+      <div id="nSimili" class="avviso-simili" hidden></div>
       <label>Indirizzo cliente <input id="nIndirizzo" autocomplete="off"></label>
     </div>
 
@@ -163,7 +164,7 @@
   <section id="v-promemoria" class="vista">
     <div class="scheda">
       <h3>Nuovo promemoria</h3>
-      <label><span data-et="chiave">Matricola</span> (vuota = promemoria generale) <input id="pMatricola" list="dlMatricole" autocapitalize="characters"></label>
+      <label><span data-et="chiave">Matricola</span> (vuota = promemoria generale) <input id="pMatricola" autocomplete="off" autocapitalize="characters"></label>
       <label>Cosa ricordare * <input id="pTesto" placeholder="es. tagliando 500 ore, cambio cinghia..."></label>
       <div class="riga2">
         <label>Entro la data <input id="pData" type="date"></label>

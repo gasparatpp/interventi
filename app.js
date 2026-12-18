@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.14';
+  var VERSIONE = '1.15';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -185,6 +185,7 @@
 
   function caricaLocale() {
     return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda')]).then(function (r) {
+      cacheSugg = {};
       var a = r[0];
       // archivio della versione 1.2 (solo Volvo Penta): lo sposto nella sezione P
       if (a && !a.P) a = { clienti: a.clienti || [], minutiPin: a.minutiPin, aggiornato: a.aggiornato,
@@ -372,12 +373,130 @@
     if (v === 'motore') disegnaMotore();
     if (v === 'promemoria') disegnaPromemoria();
   }
-  function riempiSuggerimenti() {
-    var mot = motoriTutti();
-    $('dlMatricole').innerHTML = mot.map(function (m) { return '<option value="' + esc(m.Matricola) + '">' + esc((m.TipoMotore || '') + ' ' + (m.Cliente || '')) + '</option>'; }).join('');
-    var tipi = {}; mot.forEach(function (m) { if (m.TipoMotore) tipi[m.TipoMotore] = 1; });
-    $('dlTipi').innerHTML = Object.keys(tipi).sort().map(function (t) { return '<option value="' + esc(t) + '">'; }).join('');
-    $('dlClienti').innerHTML = clientiTutti().map(function (c) { return '<option value="' + esc(c.RagioneSociale) + '">' + esc(c.Indirizzo || '') + '</option>'; }).join('');
+  // gli elenchi per i suggerimenti si ricalcolano solo quando arrivano dati nuovi, non a ogni lettera
+  var cacheSugg = {};
+  function riempiSuggerimenti() { cacheSugg = {}; }
+
+  /* ---------------- suggerimenti mentre si scrive (massimo 3, cercati sul telefono) ---------------- */
+  // chiave per riconoscere lo stesso cliente scritto in modo diverso: senza accenti, punteggiatura,
+  // maiuscole e forma societaria (Rossi SRL = rossi s.r.l. = Rossi Srl = Rossi)
+  function chiaveCliente(t) {
+    var x = String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\./g, '').replace(/[^A-Z0-9]+/g, ' ').trim();
+    x = x.replace(/\b([A-Z]) (?=[A-Z]\b)/g, '$1'); // "S R L" -> "SRL"
+    x = (' ' + x + ' ').replace(/ (SRLS|SRLU|SRL|SPA|SNC|SAS|SAPA|SS|SCARL|SCRL|SCPA|SC|COOP|ONLUS) /g, ' ');
+    return x.replace(/ /g, '') || normT(t);
+  }
+  // quante lettere bisogna cambiare per passare da a a b (si ferma presto se sono troppo diverse)
+  function distanza(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    var prec = [], i, j;
+    for (j = 0; j <= b.length; j++) prec[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      var cur = [i], minRiga = i;
+      for (j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prec[j] + 1, cur[j - 1] + 1, prec[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (cur[j] < minRiga) minRiga = cur[j];
+      }
+      if (minRiga > max) return max + 1;
+      prec = cur;
+    }
+    return prec[b.length];
+  }
+  function cerca(lista, testo, chiave) {
+    var q = chiave(testo);
+    if (!q) return [];
+    var inizio = [], dentro = [];
+    for (var i = 0; i < lista.length; i++) {
+      var k = lista[i]._k;
+      if (k === undefined) k = lista[i]._k = chiave(lista[i].v);
+      if (k.indexOf(q) === 0) inizio.push(lista[i]); else if (k.indexOf(q) > 0) dentro.push(lista[i]);
+      if (inizio.length >= 3) break;
+    }
+    return inizio.concat(dentro).slice(0, 3);
+  }
+  function suggerimenti(input, voci, chiave, scegli) {
+    var box = document.createElement('div');
+    box.className = 'sugg'; box.hidden = true;
+    var label = input.closest('label') || input;
+    label.parentNode.insertBefore(box, label.nextSibling);
+    var trovati = [];
+    function mostra() {
+      var testo = input.value;
+      trovati = testo.trim() ? cerca(voci(), testo, chiave) : [];
+      // se c'è una sola voce ed è già quella scritta, non serve suggerirla
+      if (trovati.length === 1 && chiave(trovati[0].v) === chiave(testo) && trovati[0].v === testo) trovati = [];
+      box.innerHTML = trovati.map(function (t, i) { return '<button type="button" data-i="' + i + '">' + esc(t.v) + (t.sub ? '<small>' + esc(t.sub) + '</small>' : '') + '</button>'; }).join('');
+      box.hidden = !trovati.length;
+    }
+    input.addEventListener('input', mostra);
+    input.addEventListener('focus', function () { if (input.value.trim()) mostra(); });
+    input.addEventListener('blur', function () { setTimeout(function () { box.hidden = true; }, 200); });
+    // mousedown: scelgo prima che il campo perda il fuoco
+    box.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      var t = trovati[Number(b.dataset.i)];
+      box.hidden = true;
+      input.value = t.v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      box.hidden = true;
+      if (scegli) scegli(t);
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+  function inCache(nome, crea) {
+    var k = nome + S();
+    return cacheSugg[k] || (cacheSugg[k] = crea());
+  }
+  function vociMatricole() {
+    return inCache('mat', function () { return motoriTutti().map(function (m) { return { v: m.Matricola, sub: [m.TipoMotore, m.Cliente].filter(Boolean).join(' - ') }; }); });
+  }
+  function vociClienti() {
+    return inCache('cli', function () { return clientiTutti().map(function (x) { return { v: x.RagioneSociale, sub: x.Indirizzo || '', c: x, _k: chiaveCliente(x.RagioneSociale) }; }); });
+  }
+  function vociTipi() {
+    return inCache('tipi', function () {
+      var t = {}; motoriTutti().forEach(function (m) { if (m.TipoMotore) t[m.TipoMotore] = 1; });
+      return Object.keys(t).sort().map(function (x) { return { v: x }; });
+    });
+  }
+  suggerimenti($('nMatricola'), vociMatricole, function (t) { return normM(t); });
+  suggerimenti($('pMatricola'), vociMatricole, function (t) { return normM(t); });
+  suggerimenti($('nTipo'), vociTipi, normT);
+  suggerimenti($('nCliente'), vociClienti, chiaveCliente);
+
+  // "Forse intendevi...?": quando il cliente scritto non c'è ma ce n'è uno molto simile
+  function clientiSimili(nome) {
+    var k = chiaveCliente(nome), esatto = normT(nome);
+    if (!k) return [];
+    var lista = vociClienti();
+    if (lista.some(function (x) { return normT(x.v) === esatto; })) return [];
+    var max = k.length <= 5 ? 1 : 2, out = [];
+    lista.forEach(function (x) {
+      var d = distanza(k, x._k, max);
+      if (d <= max) out.push({ c: x.c, d: d });
+    });
+    return out.sort(function (a, b) { return a.d - b.d; }).slice(0, 3).map(function (x) { return x.c; });
+  }
+  var clientiConfermati = {};
+  function controllaSimili() {
+    var box = $('nSimili');
+    if (!form || !form.cliente || clientiConfermati[normT(form.cliente)]) { box.hidden = true; return; }
+    // già mostrato per questo nome: non lo ridisegno (altrimenti il tocco su un bottone si perde)
+    if (!box.hidden && box.dataset.per === form.cliente) return;
+    var sim = clientiSimili(form.cliente);
+    if (!sim.length) { box.hidden = true; return; }
+    box.dataset.per = form.cliente;
+    box.innerHTML = '<b>Forse intendevi un cliente già presente?</b><div class="azioni">' +
+      sim.map(function (c, i) { return '<button type="button" data-sim="' + i + '">Usa: ' + esc(c.RagioneSociale) + (c.Indirizzo ? ' – ' + esc(c.Indirizzo) : '') + '</button>'; }).join('') +
+      '<button type="button" data-sim="nuovo">No, "' + esc(form.cliente) + '" è un cliente nuovo</button></div>';
+    box.hidden = false;
+    box.onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.sim === 'nuovo') clientiConfermati[normT(form.cliente)] = 1;
+      else { var c = sim[Number(b.dataset.sim)]; form.cliente = c.RagioneSociale; if (c.Indirizzo) form.indirizzoCliente = c.Indirizzo; mostraForm(); salvaBozza(); }
+      box.hidden = true;
+    };
   }
 
   /* ---------------- sicurezza: attivazione, PIN, blocco ---------------- */
@@ -623,6 +742,7 @@
     toast('Intervento ripreso: continua da qui');
   }
   function mostraForm() {
+    $('nSimili').hidden = true;
     $('nCommessa').value = prossimoNumero();
     $('nData').value = form.data; $('nMatricola').value = form.matricola; $('nTipo').value = form.tipoMotore;
     $('nOre').value = form.oreMotore; $('nCliente').value = form.cliente; $('nIndirizzo').value = form.indirizzoCliente;
@@ -792,6 +912,7 @@
   $('nCliente').addEventListener('change', function () {
     var c = clientiTutti().filter(function (x) { return normT(x.RagioneSociale) === normT(form.cliente); })[0];
     if (c) { form.cliente = c.RagioneSociale; if (c.Indirizzo) form.indirizzoCliente = c.Indirizzo; mostraForm(); salvaBozza(); }
+    controllaSimili();
   });
   // compila in automatico tipo motore e cliente dal database
   function applicaMotore(matricola, forza) {

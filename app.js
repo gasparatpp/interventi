@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.11';
+  var VERSIONE = '1.12';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -313,6 +313,8 @@
     mostra(v);
   }
   function mostra(v) {
+    // senza attivazione valida si vede solo la schermata di attivazione (anche col tasto Indietro)
+    if ((!sess || !sess.chiave) && v !== 'login') { v = 'login'; pila = ['login']; }
     if (v !== 'nuovo') salvaSubito();  // chi esce dal modulo trova subito l'intervento tra i non finiti
     document.querySelectorAll('.vista').forEach(function (s) { s.classList.toggle('attiva', s.id === 'v-' + v); });
     applicaSettore();

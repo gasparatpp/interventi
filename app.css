@@ -96,3 +96,5 @@ body.trucks .settore-nome { color: #3b4a3f; }
 #v-scelta .sotto-logo { font-family: Georgia, 'Times New Roman', serif; font-weight: 700; font-size: 15px; letter-spacing: 10px; margin-right: -10px; }
 #v-scelta .logo:active { background: #eef2f6; }
 .grande.cambia { margin-top: 18px; color: var(--grigio); font-weight: 600; }
+/* PIN nascosto senza campo password: così Chrome e Samsung non propongono di salvarlo né lo compilano da soli */
+.pin { -webkit-text-security: disc; text-security: disc; letter-spacing: 4px; }

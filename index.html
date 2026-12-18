@@ -26,7 +26,7 @@
       <h2>Attiva questo dispositivo</h2>
       <p class="info">Serve una sola volta. Il codice di attivazione te lo dà l'ufficio: vale 3 giorni e si può usare una volta sola.</p>
       <label>Codice di attivazione <input id="lCodice" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
-      <label>Il tuo PIN <input id="lPin" type="password" inputmode="numeric" autocomplete="off"></label>
+      <label>Il tuo PIN <input id="lPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other"></label>
       <details id="lAvanzate"><summary>Indirizzo del server</summary>
         <label>URL app web Google <input id="lServer" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off"></label>
       </details>
@@ -180,7 +180,7 @@
   <div class="scheda">
     <h2>App bloccata</h2>
     <p id="bTesto">Inserisci il tuo PIN</p>
-    <input id="bPin" type="password" inputmode="numeric" autocomplete="off">
+    <input id="bPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
     <button id="btnSblocca" class="grande primario">Sblocca</button>
     <p id="bErrore" class="errore"></p>
   </div>

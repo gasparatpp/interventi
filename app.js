@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.16';
+  var VERSIONE = '1.17';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -115,13 +115,32 @@
     return { Commessa: r.commessa, Data: r.data, Tecnico: r.tecnico, Matricola: normM(r.matricola), TipoMotore: r.tipoMotore,
       Cliente: r.cliente, IndirizzoCliente: r.indirizzoCliente, OreMotore: r.oreMotore, LavoriEseguiti: r.lavori,
       NoteInterne: r.noteInterne, LuogoIntervento: r.luogo, Lat: r.lat, Lon: r.lon, NumFoto: String((r.foto || []).length),
-      LinkPDF: r.linkPdf || '', _locale: true, _inviato: !!r.inviato, _settore: r.settore || 'P' };
+      LinkPDF: r.linkPdf || '', _locale: true, _inviato: !!r.inviato, _settore: r.settore || 'P',
+      Stato: r.annullato ? 'ANNULLATO' : '', Sostituisce: r.sostituisce || '', RegistratoIl: '', _creato: r.creato };
+  }
+  /* ---------------- annulla e rifai ---------------- */
+  // 2026-MC-0003-R1 si mostra come "2026-MC-0003 rev.1"
+  function numLeg(c) { return String(c || '').replace(/-R(\d+)$/, ' rev.$1'); }
+  function annullato(i) { return !!i && i.Stato === 'ANNULLATO'; }
+  var ORE_ANNULLO = 24;
+  function quandoRegistrato(i) {
+    var s = String(i.RegistratoIl || '');
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) return new Date(s.slice(0, 16).replace(' ', 'T'));
+    return i._creato ? new Date(i._creato) : null;
+  }
+  // il tecnico che l'ha fatto entro 24 ore, i supervisori sempre (il server ricontrolla comunque)
+  function puoAnnullare(i) {
+    if (!i || annullato(i) || (i._locale && !i._inviato)) return false;
+    if (archivio.supervisore) return true;
+    if (!sess || i.Tecnico !== sess.sigla) return false;
+    var d = quandoRegistrato(i);
+    return !!d && !isNaN(d) && Date.now() - d.getTime() <= ORE_ANNULLO * 3600000;
   }
   function motoriTutti() {
     var mappa = {};
     dati.motori.forEach(function (m) { mappa[normM(m.Matricola)] = Object.assign({}, m, { _foglio: true }); });
     interventiTutti().slice().reverse().forEach(function (i) {
-      var k = normM(i.Matricola); if (!k) return;
+      var k = normM(i.Matricola); if (!k || annullato(i)) return;
       var m = mappa[k] || (mappa[k] = { Matricola: k, UltimeOre: '' });
       // il foglio Motori comanda (anche se corretto a mano): lo superano solo
       // gli interventi piu' recenti o quelli fatti qui e non ancora inviati
@@ -243,7 +262,7 @@
       if (!r.ok) throw new Error(r.errore);
       archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
         P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
-        T: mappaTrucks(r.trucks), bozze: r.bozze || [] };
+        T: mappaTrucks(r.trucks), bozze: r.bozze || [], supervisore: !!r.supervisore };
       vistaSettore();
       return idb.put('kv', archivio, 'dati').then(pulisciRapporti).then(controllaBozze);
     }).then(function () {
@@ -354,7 +373,7 @@
     if (v !== 'nuovo') salvaSubito();  // chi esce dal modulo trova subito l'intervento tra i non finiti
     document.querySelectorAll('.vista').forEach(function (s) { s.classList.toggle('attiva', s.id === 'v-' + v); });
     applicaSettore();
-    $('titolo').textContent = v === 'motore' ? ST(S()).Oggetto + ' ' + motoreAperto : v === 'rapporto' && rapportoAperto ? rapportoAperto.Commessa
+    $('titolo').textContent = v === 'motore' ? ST(S()).Oggetto + ' ' + motoreAperto : v === 'rapporto' && rapportoAperto ? numLeg(rapportoAperto.Commessa)
       : v === 'home' ? 'Interventi ' + ST(S()).nome : v === 'nuovo' ? 'Nuovo intervento ' + (S() === 'T' ? 'Trucks' : 'Penta') : TITOLI[v];
     $('btnIndietro').hidden = v === 'home' || v === 'login' || (v === 'scelta' && pila.length < 2);
     window.scrollTo(0, 0);
@@ -686,8 +705,8 @@
   }
 
   function htmlIntervento(i) {
-    var stato = i._locale && !i._inviato ? '<span class="etichetta">da inviare</span>' : '';
-    return '<button class="voce" data-commessa="' + esc(i.Commessa) + '"><b>' + esc(i.Commessa) + '</b> · ' + esc(dataIt(i.Data)) + stato +
+    var stato = annullato(i) ? '<span class="etichetta annullato">ANNULLATO</span>' : i._locale && !i._inviato ? '<span class="etichetta">da inviare</span>' : '';
+    return '<button class="voce' + (annullato(i) ? ' annullato' : '') + '" data-commessa="' + esc(i.Commessa) + '"><b>' + esc(numLeg(i.Commessa)) + '</b> · ' + esc(dataIt(i.Data)) + stato +
       '<div class="sub">' + esc(i.Matricola) + ' ' + esc(i.TipoMotore || '') + ' · ' + esc(i.Cliente || '') + (i.OreMotore ? ' · ' + esc(i.OreMotore) + ' ' + ST(S()).unita : '') + '</div>' +
       '<div class="testo">' + esc(String(i.LavoriEseguiti || '').slice(0, 160)) + (String(i.LavoriEseguiti || '').length > 160 ? '...' : '') + '</div></button>';
   }
@@ -746,7 +765,10 @@
   }
   function mostraForm() {
     $('nSimili').hidden = true;
-    $('nCommessa').value = prossimoNumero();
+    $('nCommessa').value = form.revisione ? numLeg(form.revisione) : prossimoNumero();
+    $('nRevisione').hidden = !form.revisione;
+    if (form.revisione) $('nRevisione').innerHTML = '<b>Stai rifacendo il rapporto annullato ' + esc(numLeg(form.sostituisce)) + '.</b> ' +
+      'Controlla e correggi i dati, poi fai firmare di nuovo' + (form.foto.length ? '.' : ' e rimetti le foto (quelle vecchie restano su Drive).');
     $('nData').value = form.data; $('nMatricola').value = form.matricola; $('nTipo').value = form.tipoMotore;
     $('nOre').value = form.oreMotore; $('nCliente').value = form.cliente; $('nIndirizzo').value = form.indirizzoCliente;
     $('nLavori').value = form.lavori; $('nNote').value = form.noteInterne; $('nLuogo').value = form.luogo;
@@ -932,7 +954,7 @@
     var m = k && motoriTutti().filter(function (x) { return x.Matricola === k; })[0];
     var st = ST(S());
     if (!m) { box.hidden = !k; box.textContent = k ? st.Oggetto + ' nuovo: verrà aggiunto al database' : ''; return; }
-    var n = interventiTutti().filter(function (i) { return normM(i.Matricola) === k; }).length;
+    var n = interventiTutti().filter(function (i) { return normM(i.Matricola) === k && !annullato(i); }).length;
     var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
     box.hidden = false;
     box.innerHTML = st.Oggetto + ' conosciuto: ' + n + ' interventi, ultimo il ' + esc(dataIt(m.UltimoIntervento)) + (m.UltimeOre ? ' a ' + esc(m.UltimeOre) + ' ' + st.unita : '') +
@@ -953,7 +975,7 @@
     if (!k || isNaN(v)) { box.hidden = true; return; }
     var max = NaN, quando = '';
     interventiTutti().forEach(function (i) {
-      if (normM(i.Matricola) !== k || i.Commessa === form.commessa) return;
+      if (normM(i.Matricola) !== k || i.Commessa === form.commessa || annullato(i) || (form.sostituisce && i.Commessa === form.sostituisce)) return;
       var n = numeroMis(i.OreMotore);
       if (!isNaN(n) && !(n <= max)) { max = n; quando = i.Data; }
     });
@@ -1062,7 +1084,8 @@
   }
 
   $('btnAnnulla').onclick = function () {
-    if ((form.lavori || form.foto.length || form.matricola) && !confirm('Cancellare questo intervento non salvato?')) return;
+    if ((form.lavori || form.foto.length || form.matricola) && !confirm(form.revisione ?
+      'Cancellare questa correzione? Il rapporto ' + numLeg(form.sostituisce) + ' resta comunque ANNULLATO.' : 'Cancellare questo intervento non salvato?')) return;
     // se l'intervento può essere già arrivato a Google, lo cancello anche lì
     var annullata = form.id && (form.caricataAgg || bozzaUtile(form)) ? form.id : '';
     clearTimeout(bozzaTimer);
@@ -1081,16 +1104,16 @@
     if (!form.firmaCliente && !confirm('Manca la firma del cliente. Salvare lo stesso?')) return;
     var btn = this; btn.disabled = true; btn.textContent = 'Creo il rapporto...';
     var r = Object.assign({}, form, {
-      commessa: prossimoNumero(), tecnico: sess.sigla, nomeTecnico: sess.nome || sess.sigla, settore: S(),
+      commessa: form.revisione || prossimoNumero(), tecnico: sess.sigla, nomeTecnico: sess.nome || sess.sigla, settore: S(),
       creato: new Date().toISOString(), inviato: false
     });
     var pref = r.commessa.slice(0, r.commessa.lastIndexOf('-') + 1);
-    localStorage.setItem('vp_num_' + pref, String(Number(r.commessa.slice(pref.length))));
+    if (!r.revisione) localStorage.setItem('vp_num_' + pref, String(Number(r.commessa.slice(pref.length))));
     creaPdf(r).then(function (pdf) {
       r.pdf = pdf;
       var perServer = { settore: r.settore, commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
         cliente: r.cliente, indirizzoCliente: r.indirizzoCliente, lavori: r.lavori, noteInterne: r.noteInterne, firmatario: r.firmatario,
-        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf, bozzaId: r.id || '' };
+        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf, bozzaId: r.id || '', sostituisce: r.sostituisce || '' };
       return idb.put('rapporti', r).then(function () { return idb.put('coda', { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }); });
     }).then(function () {
       clearTimeout(bozzaTimer);
@@ -1150,9 +1173,14 @@
       riempi(ARA); doc.rect(M, y + 12, larg, 1.2, 'F');
       doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5);
       doc.text('RAPPORTO DI INTERVENTO', M + 4, y + 7.8);
-      doc.setFontSize(10.5); doc.text('N. ' + r.commessa, W - M - 4, y + 5.3, { align: 'right' });
+      doc.setFontSize(10.5); doc.text('N. ' + numLeg(r.commessa), W - M - 4, y + 5.3, { align: 'right' });
       doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text('Data: ' + dataIt(r.data), W - M - 4, y + 9.6, { align: 'right' });
       y += 19;
+      if (r.sostituisce) {
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9); col(ARA);
+        doc.text('Questo rapporto sostituisce il rapporto N. ' + numLeg(r.sostituisce) + ', annullato.', M, y - 1.5);
+        y += 4;
+      }
 
       // riquadri con etichetta piccola e valore in grassetto
       function riquadro(x, w, titolo, campi) {
@@ -1239,7 +1267,7 @@
   function pdfFile(r) {
     var b64 = r.pdf.split(',')[1], bin = atob(b64), arr = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    var nome = 'Rapporto ' + r.commessa + ' - ' + r.matricola + '.pdf';
+    var nome = 'Rapporto ' + numLeg(r.commessa) + ' - ' + r.matricola + '.pdf';
     return new File([arr], nome, { type: 'application/pdf' });
   }
 
@@ -1264,10 +1292,17 @@
   }
   function disegnaRapporto(appenaCreato) {
     var i = rapportoAperto, loc = rapportoLocale;
-    $('rTitolo').textContent = (appenaCreato ? 'Rapporto creato: ' : 'Intervento ') + i.Commessa;
+    $('rTitolo').textContent = (appenaCreato ? 'Rapporto creato: ' : 'Intervento ') + numLeg(i.Commessa);
     var inviato = !loc || loc.inviato;
     var st = ST(S());
-    $('rStato').textContent = inviato ? 'Salvato nel database e nella cartella Drive del ' + st.oggetto + '.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.';
+    var ann = annullato(i) || !!(loc && loc.annullato);
+    var nuovo = ann && interventiTutti().filter(function (x) { return x.Sostituisce === i.Commessa; })[0];
+    $('rStato').classList.toggle('annullato', ann);
+    $('rStato').textContent = ann ? 'RAPPORTO ANNULLATO' + (i.AnnullatoIl ? ' il ' + dataIt(String(i.AnnullatoIl).slice(0, 10)) + String(i.AnnullatoIl).slice(10) : '') +
+        (i.AnnullatoDa ? ' da ' + i.AnnullatoDa : '') + (i.MotivoAnnullo ? '. Motivo: ' + i.MotivoAnnullo : '') + '. ' +
+        (nuovo ? 'Il rapporto valido è il ' + numLeg(nuovo.Commessa) + '.' : 'Il rapporto corretto non è ancora stato fatto.')
+      : (inviato ? 'Salvato nel database e nella cartella Drive del ' + st.oggetto + '.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.') +
+        (i.Sostituisce ? ' Sostituisce il rapporto annullato ' + numLeg(i.Sostituisce) + '.' : '');
     var luogo = i.LuogoIntervento || (loc && (loc.luogoServer || loc.luogo)) || '';
     var mappa = i.Lat ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + esc(i.Lat) + ',' + esc(i.Lon) + '">apri mappa</a>' : '';
     $('rDettaglio').innerHTML = '<dl>' +
@@ -1282,8 +1317,15 @@
       (i.NoteInterne ? '<dt>Note interne</dt><dd class="nota-interna">' + esc(i.NoteInterne) + '</dd>' : '') +
       '<dt>Foto</dt><dd>' + esc(i.NumFoto || '0') + (i.LinkFoto ? ' · <a target="_blank" rel="noopener" href="' + esc(i.LinkFoto) + '">vedi su Drive</a>' : '') + '</dd>' +
       '</dl>';
-    var haPdf = !!(loc && loc.pdf);
+    var haPdf = !!(loc && loc.pdf) && !ann;
     $('rAzioni').hidden = !haPdf;
+    var puo = !ann && puoAnnullare(i);
+    $('btnAnnullaRifai').hidden = !puo; $('rAnnullaInfo').hidden = !puo;
+    if (puo) {
+      var d = quandoRegistrato(i);
+      $('rAnnullaInfo').textContent = archivio.supervisore ? 'Come responsabile puoi annullarlo in qualsiasi momento.'
+        : 'Se hai sbagliato qualcosa puoi annullarlo e rifarlo fino al ' + new Date(d.getTime() + ORE_ANNULLO * 3600000).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '.';
+    }
     // il file si prepara subito: al tocco su "Invia" il telefono deve aprire la condivisione senza attese
     pdfPronto = null;
     if (haPdf) setTimeout(function () { if (rapportoLocale === loc) pdfPronto = pdfFile(loc); }, 0);
@@ -1291,7 +1333,7 @@
     $('rLinkPdf').hidden = !link; if (link) $('rLinkPdf').href = link;
   }
   var pdfPronto = null;
-  function filePdfAperto() { return pdfPronto && pdfPronto.name.indexOf(rapportoLocale.commessa) > 0 ? pdfPronto : pdfFile(rapportoLocale); }
+  function filePdfAperto() { return pdfPronto && pdfPronto.name.indexOf(numLeg(rapportoLocale.commessa) + ' - ') > 0 ? pdfPronto : pdfFile(rapportoLocale); }
   $('btnCondividi').onclick = function () {
     var f = filePdfAperto();
     if (navigator.canShare && navigator.canShare({ files: [f] })) {
@@ -1324,6 +1366,47 @@
     var fr = $('frameStampa');
     fr.onload = function () { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { window.open(url, '_blank'); } };
     fr.src = url;
+  };
+
+  $('btnAnnullaRifai').onclick = function () {
+    var i = rapportoAperto, loc = rapportoLocale, settore = S();
+    if (!i || !puoAnnullare(i)) return;
+    if (!navigator.onLine) { toast('Per annullare un rapporto serve la connessione'); return; }
+    if (!confirm('Annullare il rapporto ' + numLeg(i.Commessa) + '?\n\nNon viene cancellato: resta nell\'archivio segnato ANNULLATO. ' +
+      'Subito dopo si apre il rapporto corretto con lo stesso numero (revisione), già compilato: lo controlli, lo fai firmare di nuovo e lo salvi.\n\n' +
+      'Se avevi già mandato il PDF al cliente, mandagli poi quello nuovo.')) return;
+    var motivo = prompt('Perché lo annulli? (es. ore motore sbagliate, cliente sbagliato)');
+    if (motivo === null) return;
+    motivo = motivo.trim();
+    if (motivo.length < 3) { toast('Scrivi il motivo dell\'annullamento', 4000); return; }
+    var btn = this; btn.disabled = true; btn.textContent = 'Annullo...';
+    api('annullaIntervento', { commessa: i.Commessa, settore: settore, motivo: motivo }, 60).then(function (r) {
+      if (!r.ok) throw new Error(r.errore || 'Annullamento non riuscito');
+      // segno subito l'annullamento anche nei dati sul telefono (la sincronizzazione poi porta quelli del server)
+      ((archivio[settore] || {}).interventi || []).concat(dati.interventi).forEach(function (x) { if (x.Commessa === i.Commessa) x.Stato = 'ANNULLATO'; });
+      var segna = loc ? idb.put('rapporti', Object.assign({}, loc, { annullato: true })) : Promise.resolve();
+      return segna.then(function () {
+        salvaSubito();
+        var f = formVuoto();
+        ['data', 'matricola', 'tipoMotore', 'oreMotore', 'cliente', 'indirizzoCliente', 'lavori', 'noteInterne', 'luogo', 'lat', 'lon', 'precisione', 'firmatario'].forEach(function (k) {
+          var v = loc ? loc[k] : { data: i.Data, matricola: i.Matricola, tipoMotore: i.TipoMotore, oreMotore: i.OreMotore, cliente: i.Cliente, indirizzoCliente: i.IndirizzoCliente,
+            lavori: i.LavoriEseguiti, noteInterne: i.NoteInterne, luogo: i.LuogoIntervento, lat: i.Lat, lon: i.Lon, precisione: i.Precisione, firmatario: i.FirmatarioCliente }[k];
+          if (v != null) f[k] = String(v);
+        });
+        if (loc && loc.foto && loc.foto.length) f.foto = loc.foto.slice();
+        if (loc && loc.fotoNelPdf === false) f.fotoNelPdf = false;
+        f.settore = settore; f.revisione = r.revisione; f.sostituisce = i.Commessa;
+        form = f; salvaBozza();
+        vai('nuovo', true); mostraForm();
+        toast('Rapporto ' + numLeg(i.Commessa) + ' annullato: ora correggi e salva il ' + numLeg(r.revisione), 6000);
+        sincronizza(false).then(function () {
+          // ore/km del motore ricalcolati dal server senza il rapporto annullato
+          if (form && form.revisione === r.revisione && vistaAttuale() === 'nuovo') { infoMotore(); controllaOre(); }
+        });
+      });
+    }).catch(function (e) {
+      toast('Non annullato: ' + (e.name === 'AbortError' ? 'connessione troppo lenta, riprova' : e.message), 6000);
+    }).finally(function () { btn.disabled = false; btn.textContent = 'Annulla e rifai questo rapporto'; });
   };
 
   /* ---------------- storico ---------------- */

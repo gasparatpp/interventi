@@ -108,3 +108,11 @@ body.trucks .settore-nome { color: #3b4a3f; }
 .avviso-simili { background: #fff4e0; border: 1px solid var(--giallo); border-radius: 8px; padding: 8px 10px; margin: -4px 0 10px; font-size: 14px; }
 .avviso-simili .azioni { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .avviso-simili button { min-height: 40px; font-size: 14px; text-align: left; justify-content: flex-start; }
+
+/* annulla e rifai */
+.etichetta.annullato { background: var(--rosso); color: #fff; }
+.voce.annullato { opacity: .65; }
+.voce.annullato b { text-decoration: line-through; }
+.info.annullato { background: #fdecea; color: var(--rosso); font-weight: 600; }
+.annulla-rifai { color: var(--rosso); border-color: var(--rosso); }
+.nota-piccola { font-size: 13px; color: var(--grigio); margin: -4px 0 12px; text-align: center; }

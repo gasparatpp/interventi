@@ -71,6 +71,7 @@
         <label>Commessa (definitiva al salvataggio) <input id="nCommessa" readonly></label>
         <label>Data <input id="nData" type="date"></label>
       </div>
+      <div id="nRevisione" class="avviso-simili" hidden></div>
       <label><span data-et="chiaveLunga">Matricola motore</span> *
         <input id="nMatricola" autocapitalize="characters" autocomplete="off">
       </label>
@@ -136,6 +137,8 @@
       <button id="btnScarica" class="grande">Scarica PDF</button>
     </div>
     <a id="rLinkPdf" class="grande bottone" target="_blank" rel="noopener" hidden>Apri PDF su Drive</a>
+    <button id="btnAnnullaRifai" class="grande annulla-rifai" hidden>Annulla e rifai questo rapporto</button>
+    <p id="rAnnullaInfo" class="nota-piccola" hidden></p>
     <button class="grande" data-vai="home">Torna alla home</button>
   </section>
 

@@ -1,5 +1,5 @@
 // Tiene l'app sul telefono così si apre anche senza campo.
-var CACHE = 'interventi-vp-v23';
+var CACHE = 'interventi-vp-v24';
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-180.png', 'icona-512-mask.png', 'logo-penta.png', 'logo-trucks.png'];
@@ -21,7 +21,8 @@ self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;
   var rete = new Promise(function (ok, ko) {
     var t = setTimeout(function () { ko(new Error('lento')); }, 4000);
-    fetch(e.request).then(function (r) { clearTimeout(t); ok(r); }, function (x) { clearTimeout(t); ko(x); });
+    // no-cache: chiede sempre al sito se il file e' cambiato (senza aspettare i 10 minuti di GitHub)
+    fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (r) { clearTimeout(t); ok(r); }, function (x) { clearTimeout(t); ko(x); });
   });
   e.respondWith(rete.then(function (r) {
     var copia = r.clone();

@@ -749,7 +749,7 @@
     $('nLavori').value = form.lavori; $('nNote').value = form.noteInterne; $('nLuogo').value = form.luogo;
     $('nFirmatario').value = form.firmatario; $('nFotoPdf').checked = form.fotoNelPdf !== false;
     $('nErrore').textContent = '';
-    disegnaFoto(); disegnaPosizione(); disegnaFirme(); infoMotore();
+    disegnaFoto(); disegnaPosizione(); disegnaFirme(); infoMotore(); controllaOre();
   }
   var bozzaTimer;
   // ogni intervento non finito sta sul dispositivo con la sua chiave: bozza:<id>
@@ -909,6 +909,7 @@
   });
   $('nFotoPdf').onchange = function () { form.fotoNelPdf = this.checked; salvaBozza(); };
   $('nMatricola').addEventListener('change', function () { applicaMotore(this.value, false); mostraForm(); salvaBozza(); });
+  $('nOre').addEventListener('input', controllaOre);
   $('nCliente').addEventListener('change', function () {
     var c = clientiTutti().filter(function (x) { return normT(x.RagioneSociale) === normT(form.cliente); })[0];
     if (c) { form.cliente = c.RagioneSociale; if (c.Indirizzo) form.indirizzoCliente = c.Indirizzo; mostraForm(); salvaBozza(); }
@@ -933,6 +934,33 @@
     box.hidden = false;
     box.innerHTML = st.Oggetto + ' conosciuto: ' + n + ' interventi, ultimo il ' + esc(dataIt(m.UltimoIntervento)) + (m.UltimeOre ? ' a ' + esc(m.UltimeOre) + ' ' + st.unita : '') +
       (pr.length ? '<br><b>Promemoria:</b> ' + pr.map(function (p) { return esc(p.Testo) + ' (' + esc(p._motivi || 'senza scadenza') + ')'; }).join('; ') : '');
+  }
+
+  // ore motore / km piu' bassi dell'ultima volta: solo un avviso, il rapporto si salva lo stesso
+  function numeroMis(v) {
+    var t = String(v == null ? '' : v).replace(/\s/g, '');
+    if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+    t = t.replace(',', '.');
+    return t === '' ? NaN : Number(t);
+  }
+  function controllaOre() {
+    var box = $('nAvvisoOre');
+    if (!form) { box.hidden = true; return; }
+    var k = normM(form.matricola), v = numeroMis(form.oreMotore), st = ST(S());
+    if (!k || isNaN(v)) { box.hidden = true; return; }
+    var max = NaN, quando = '';
+    interventiTutti().forEach(function (i) {
+      if (normM(i.Matricola) !== k || i.Commessa === form.commessa) return;
+      var n = numeroMis(i.OreMotore);
+      if (!isNaN(n) && !(n <= max)) { max = n; quando = i.Data; }
+    });
+    var m = motoriTutti().filter(function (x) { return x.Matricola === k; })[0];
+    var nm = m ? numeroMis(m.UltimeOre) : NaN;
+    if (!isNaN(nm) && !(nm <= max)) { max = nm; quando = ''; }
+    if (isNaN(max) || v >= max) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = '<b>Attenzione:</b> ' + esc(st.mis.toLowerCase()) + ' non in sequenza. Hai scritto <b>' + esc(form.oreMotore) + '</b>, ma l\'ultima volta erano <b>' + esc(String(max)) + ' ' + esc(st.unita) + '</b>' +
+      (quando ? ' (intervento del ' + esc(dataIt(quando)) + ')' : '') + '. Controlla il valore: puoi salvare lo stesso.';
   }
 
   // foto: ridotte a 1600 px per non riempire il telefono e inviare in fretta

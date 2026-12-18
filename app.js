@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.13';
+  var VERSIONE = '1.14';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -214,6 +214,7 @@
         else if (el.tipo === 'salvaPromemoria') corpo.promemoria = el.dati;
         else { corpo.id = el.dati.id; corpo.settore = el.dati.settore || 'P'; }
         return api(el.tipo, corpo, el.tipo === 'salvaIntervento' ? 180 : 40).then(function (r) {
+          if (!r.ok && r.numeroOccupato && el.tipo === 'salvaIntervento') return rinumera(el, r.prossimo).then(passo);
           if (!r.ok) { errore = r.errore; return; }
           var dopo = Promise.resolve();
           if (el.tipo === 'salvaIntervento') {
@@ -249,7 +250,38 @@
       sincInCorso = false;
       return caricaLocale().then(function () {
         aggiornaStato(); aggiornaVista();
-        if (vistaAttuale() === 'rapporto' && rapportoAperto) apriRapportoAggiorna(rapportoAperto.Commessa);
+        if (vistaAttuale() === 'rapporto' && rapportoAperto) {
+          var c = rapportoAperto.Commessa;
+          if (rinumerati[c]) apriRapporto(rinumerati[c]); else apriRapportoAggiorna(c);
+        }
+      });
+    });
+  }
+  // il numero era già stato usato da un altro intervento (stesso tecnico su due dispositivi senza internet):
+  // prendo il primo numero libero, rifaccio il PDF con il numero nuovo e lo rimetto in coda al suo posto
+  var rinumerati = {};
+  function rinumera(el, prossimoServer) {
+    var vecchio = el.dati.commessa;
+    var pref = vecchio.slice(0, vecchio.lastIndexOf('-') + 1);
+    return idb.all('rapporti').then(function (tutti) {
+      var max = Math.max((Number(prossimoServer) || 1) - 1, Number(localStorage.getItem('vp_num_' + pref)) || 0);
+      tutti.forEach(function (x) { if (String(x.commessa).indexOf(pref) === 0) max = Math.max(max, Number(x.commessa.slice(pref.length)) || 0); });
+      var nuovo = pref + String(max + 1).padStart(4, '0');
+      localStorage.setItem('vp_num_' + pref, String(max + 1));
+      var rap = tutti.filter(function (x) { return x.commessa === vecchio; })[0];
+      var fatto = rap ? creaPdf(Object.assign({}, rap, { commessa: nuovo })).then(function (pdf) {
+        var nuovoRap = Object.assign({}, rap, { commessa: nuovo, pdf: pdf, numeroPrima: vecchio });
+        el.dati.pdf = pdf;
+        return idb.put('rapporti', nuovoRap).then(function () { return idb.del('rapporti', vecchio); });
+      }) : Promise.resolve();
+      return fatto.then(function () {
+        el.dati.commessa = nuovo;
+        rinumerati[vecchio] = nuovo;
+        return idb.put('coda', el);
+      }).then(function () {
+        alert('Il numero ' + vecchio + ' era già stato usato da un altro tuo intervento (fatto su un altro dispositivo).\n\n' +
+          'Questo rapporto ora è il numero ' + nuovo + ' e il PDF è stato rifatto con il numero giusto.\n\n' +
+          'Se avevi già mandato al cliente il PDF con il numero ' + vecchio + ', mandagli quello nuovo.');
       });
     });
   }

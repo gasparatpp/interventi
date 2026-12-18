@@ -119,12 +119,15 @@
   }
   function motoriTutti() {
     var mappa = {};
-    dati.motori.forEach(function (m) { mappa[normM(m.Matricola)] = Object.assign({}, m); });
+    dati.motori.forEach(function (m) { mappa[normM(m.Matricola)] = Object.assign({}, m, { _foglio: true }); });
     interventiTutti().slice().reverse().forEach(function (i) {
       var k = normM(i.Matricola); if (!k) return;
       var m = mappa[k] || (mappa[k] = { Matricola: k, UltimeOre: '' });
-      if (!m.UltimoIntervento || i.Data >= m.UltimoIntervento) {
-        m.UltimoIntervento = i.Data;
+      // il foglio Motori comanda (anche se corretto a mano): lo superano solo
+      // gli interventi piu' recenti o quelli fatti qui e non ancora inviati
+      var vince = !m._foglio || !m.UltimoIntervento || i.Data > m.UltimoIntervento || (i._locale && !i._inviato);
+      if (!m.UltimoIntervento || i.Data >= m.UltimoIntervento) m.UltimoIntervento = i.Data;
+      if (vince) {
         if (i.TipoMotore) m.TipoMotore = i.TipoMotore;
         if (i.Cliente) { m.Cliente = i.Cliente; m.Indirizzo = i.IndirizzoCliente; }
       }

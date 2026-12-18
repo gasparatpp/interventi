@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.12';
+  var VERSIONE = '1.13';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -358,6 +358,34 @@
     history.replaceState(null, '', location.pathname);
   })();
   if (!$('lServer').value) $('lServer').value = CFG.SERVER_URL || '';
+
+  // suggerisce il nome del dispositivo dal modello (Chrome su Android lo dice solo se richiesto)
+  function tipoDispositivo() {
+    var ua = navigator.userAgent;
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Telefono Android' : 'Tablet Android';
+    if (/Windows/.test(ua)) return 'Computer Windows';
+    if (/Macintosh/.test(ua)) return 'Mac';
+    return 'Computer';
+  }
+  function nomeModello(m) {
+    m = String(m || '').trim();
+    var s = { 'SM-S': 'Samsung Galaxy S', 'SM-G': 'Samsung Galaxy', 'SM-A': 'Samsung Galaxy A', 'SM-M': 'Samsung Galaxy M',
+      'SM-F': 'Samsung Galaxy Z', 'SM-N': 'Samsung Galaxy Note', 'SM-X': 'Samsung Galaxy Tab', 'SM-T': 'Samsung Galaxy Tab', 'SM-P': 'Samsung Galaxy Tab' };
+    var p = m.slice(0, 4).toUpperCase();
+    return s[p] ? s[p] + ' (' + m + ')' : m;
+  }
+  (function suggerisciNome() {
+    var base = tipoDispositivo();
+    $('lNomeDisp').value = base;
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues && /Android/.test(navigator.userAgent)) {
+      navigator.userAgentData.getHighEntropyValues(['model']).then(function (v) {
+        var mod = nomeModello(v.model);
+        if (mod && $('lNomeDisp').value === base) $('lNomeDisp').value = (/Tablet/.test(base) ? 'Tablet ' : 'Telefono ') + mod;
+      }).catch(function () {});
+    }
+  })();
   $('lAvanzate').open = !$('lServer').value;
 
   function buf2b64(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))); }
@@ -376,7 +404,7 @@
     if (!crypto.subtle) { $('lErrore').textContent = 'Apri l\'app dall\'indirizzo https'; return; }
     sess = { server: server };
     $('btnLogin').disabled = true; $('btnLogin').textContent = 'Attivo...';
-    var nomeDisp = (navigator.userAgent.match(/\(([^)]+)\)/) || ['', 'dispositivo'])[1].slice(0, 70);
+    var nomeDisp = ($('lNomeDisp').value.trim() || tipoDispositivo()).replace(/[<>]/g, '').slice(0, 50);
     var sale = buf2b64(crypto.getRandomValues(new Uint8Array(16)));
     api('attiva', { codice: codice, pin: pin, nomeDispositivo: nomeDisp }, 60).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
@@ -453,8 +481,13 @@
   }
   $('btnEsci').onclick = function () {
     if (coda.length) { alert('Ci sono ' + coda.length + ' elementi non ancora inviati. Collegati a internet prima di disattivare.'); return; }
-    if (!confirm('Disattivare questo telefono? I dati vengono cancellati da qui e servirà un nuovo codice di attivazione.')) return;
-    cancellaTutto();
+    if (!confirm('Disattivare questo dispositivo? I dati vengono cancellati da qui e servirà un nuovo codice di attivazione.')) return;
+    var btn = this; btn.textContent = 'Disattivo...';
+    // prima lo segno disattivato nel Foglio (Attivo = NO), poi cancello tutto dal dispositivo
+    api('disattiva', {}, 20).then(function (r) { return r && r.ok; }).catch(function () { return false; }).then(function (ok) {
+      btn.textContent = 'Disattiva questo telefono';
+      return cancellaTutto(ok ? 'Dispositivo disattivato.' : 'Dispositivo disattivato qui. Senza connessione il Foglio non è stato aggiornato: avvisa l\'ufficio di mettere NO nella scheda Dispositivi.');
+    });
   };
 
   /* ---------------- home ---------------- */

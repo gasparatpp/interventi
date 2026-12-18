@@ -19,7 +19,7 @@ window.CONFIG = {
 
   // Riga aggiunta sotto i dati dell'officina, diversa per le due sezioni
   RIGA_SEZIONE: {
-    P: 'Assistenza Volvo Penta Industriale',
+    P: 'Assistenza Volvo Penta',
     T: 'Assistenza Gasparato C&F SRL'
   },
 

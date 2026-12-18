@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.9';
+  var VERSIONE = '1.10';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -1038,14 +1038,22 @@
       '</dl>';
     var haPdf = !!(loc && loc.pdf);
     $('rAzioni').hidden = !haPdf;
+    // il file si prepara subito: al tocco su "Invia" il telefono deve aprire la condivisione senza attese
+    pdfPronto = null;
+    if (haPdf) setTimeout(function () { if (rapportoLocale === loc) pdfPronto = pdfFile(loc); }, 0);
     var link = i.LinkPDF || (loc && loc.linkPdf);
     $('rLinkPdf').hidden = !link; if (link) $('rLinkPdf').href = link;
   }
+  var pdfPronto = null;
+  function filePdfAperto() { return pdfPronto && pdfPronto.name.indexOf(rapportoLocale.commessa) > 0 ? pdfPronto : pdfFile(rapportoLocale); }
   $('btnCondividi').onclick = function () {
-    var f = pdfFile(rapportoLocale);
-    var testo = 'Rapporto di intervento ' + rapportoLocale.commessa + ' - ' + ST(rapportoLocale.settore).oggetto + ' ' + rapportoLocale.matricola;
+    var f = filePdfAperto();
     if (navigator.canShare && navigator.canShare({ files: [f] })) {
-      navigator.share({ files: [f], title: f.name, text: testo }).catch(function (e) { if (e.name !== 'AbortError') toast('Invio non riuscito: ' + e.message); });
+      // solo il file: con titolo e testo insieme alcuni telefoni Android rifiutano la condivisione
+      navigator.share({ files: [f] }).catch(function (e) {
+        if (e.name === 'AbortError') return;
+        scarica(f); toast('Il telefono non ha permesso la condivisione: il PDF è stato scaricato, allegalo da WhatsApp o dalla mail', 7000);
+      });
     } else {
       scarica(f); toast('PDF scaricato: allegalo alla mail o a WhatsApp Web', 5000);
     }
@@ -1054,12 +1062,16 @@
     var a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   }
-  $('btnScarica').onclick = function () { scarica(pdfFile(rapportoLocale)); };
+  $('btnScarica').onclick = function () { scarica(filePdfAperto()); };
   $('btnStampa').onclick = function () {
-    var f = pdfFile(rapportoLocale), url = URL.createObjectURL(f);
-    if (/Android|iPhone|iPad/i.test(navigator.userAgent)) {
-      // sul telefono il PDF si apre nel visualizzatore, che ha il comando Stampa
-      if (navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(function () {}); toast('Scegli la stampante o "Stampa" dall\'elenco', 5000); }
+    var f = filePdfAperto(), url = URL.createObjectURL(f);
+    if (/Android/i.test(navigator.userAgent)) {
+      // su Android il browser non stampa i PDF: lo scarico e si stampa dal visualizzatore PDF del telefono
+      scarica(f); toast('PDF scaricato: aprilo dalla notifica o da "File" e usa Stampa (⋮ > Stampa)', 8000);
+      return;
+    }
+    if (/iPhone|iPad/i.test(navigator.userAgent)) {
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(function () {}); toast('Scegli "Stampa" dall\'elenco', 5000); }
       else window.open(url, '_blank');
       return;
     }

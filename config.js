@@ -3,6 +3,11 @@ window.CONFIG = {
   // Per sicurezza l'indirizzo del server NON sta qui: arriva con il link di attivazione.
   SERVER_URL: '',
 
+  // Impronta (SHA-256) dell'indirizzo vero del server: l'app si attiva solo con quel server.
+  // Da questo numero non si ricava l'indirizzo, quindi puo' stare qui. Vuota = nessun controllo.
+  // Se un giorno l'indirizzo del server cambia, va rifatta l'impronta (vedi ISTRUZIONI.md).
+  SERVER_IMPRONTA: 'f9182cfdf9c54ff79469cb9702065006408aa06fab78653546ea67a2997722b8',
+
   // Minuti senza usare l'app dopo i quali chiede di nuovo il PIN
   MINUTI_BLOCCO: 20,
 

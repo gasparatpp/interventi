@@ -1,10 +1,12 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.26
+// @versione 1.27
 (function () {
   'use strict';
-  var VERSIONE = '1.26';
+  var VERSIONE = '1.27';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
+  // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
+  if (window.top !== window.self) { document.body.textContent = 'Apri l\'app direttamente dal suo indirizzo.'; return; }
 
   /* ---------------- archivio locale (IndexedDB) ---------------- */
   var dbP = new Promise(function (ok, ko) {
@@ -570,6 +572,8 @@
     $('lCodice').value = m[1].toUpperCase();
     try { $('lServer').value = atob(m[2].replace(/-/g, '+').replace(/_/g, '/')); } catch (e) { /* lo scrive a mano */ }
     history.replaceState(null, '', location.pathname);
+    // link falso: lo dico subito, prima che il tecnico scriva il PIN
+    if (crypto.subtle && $('lServer').value) serverDellOfficina($('lServer').value.trim()).then(function (ok) { if (!ok) $('lErrore').textContent = ERR_SERVER_ESTRANEO; }).catch(function () {});
   })();
   if (!$('lServer').value) $('lServer').value = CFG.SERVER_URL || '';
 
@@ -610,17 +614,31 @@
     }).then(buf2b64);
   }
 
+  // il server deve essere quello dell'officina: un link di attivazione falso (con lo script Google di un estraneo)
+  // non deve ricevere il PIN. Si confronta l'impronta dell'indirizzo con quella scritta in config.js
+  function serverDellOfficina(server) {
+    if (!CFG.SERVER_IMPRONTA || /^http:\/\/localhost[:\/]/.test(server)) return Promise.resolve(true);  // localhost: solo laboratorio (online lo blocca la CSP)
+    return crypto.subtle.digest('SHA-256', new TextEncoder().encode(server)).then(function (h) {
+      var hex = Array.prototype.map.call(new Uint8Array(h), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      return hex === String(CFG.SERVER_IMPRONTA).toLowerCase();
+    });
+  }
+  var ERR_SERVER_ESTRANEO = 'Questo link di attivazione non porta al server dell\'officina Gasparato: non scrivere il PIN e chiedi un nuovo link all\'ufficio';
+
   $('btnLogin').onclick = function () {
     var codice = $('lCodice').value.trim().toUpperCase(), pin = $('lPin').value.trim(), server = $('lServer').value.trim();
     $('lErrore').textContent = '';
     if (!codice || !pin) { $('lErrore').textContent = 'Inserisci codice di attivazione e PIN'; return; }
     if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(server) && !/^http:\/\/localhost[:\/]/.test(server)) { $('lErrore').textContent = "Indirizzo del server mancante o non valido"; return; }
     if (!crypto.subtle) { $('lErrore').textContent = 'Apri l\'app dall\'indirizzo https'; return; }
-    sess = { server: server };
     $('btnLogin').disabled = true; $('btnLogin').textContent = 'Attivo...';
     var nomeDisp = ($('lNomeDisp').value.trim() || tipoDispositivo()).replace(/[<>]/g, '').slice(0, 50);
     var sale = buf2b64(crypto.getRandomValues(new Uint8Array(16)));
-    api('attiva', { codice: codice, pin: pin, nomeDispositivo: nomeDisp }, 60).then(function (r) {
+    serverDellOfficina(server).then(function (ok) {
+      if (!ok) { var e = new Error(ERR_SERVER_ESTRANEO); e.estraneo = true; throw e; }
+      sess = { server: server };
+      return api('attiva', { codice: codice, pin: pin, nomeDispositivo: nomeDisp }, 60);
+    }).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
       return hashPinLocale(pin, sale).then(function (h) {
         sess = { server: server, dispositivo: r.dispositivo, chiave: r.chiave, sigla: r.tecnico.sigla, nome: r.tecnico.nome, pinSale: sale, pinHash: h };
@@ -638,6 +656,7 @@
       });
     }).catch(function (e) {
       sess = null;
+      if (e && e.estraneo) $('lPin').value = '';
       $('lErrore').textContent = e.name === 'AbortError' || e instanceof TypeError ? 'Server non raggiungibile: per l\'attivazione serve la connessione' : e.message;
     }).finally(function () { $('btnLogin').disabled = false; $('btnLogin').textContent = 'Attiva'; });
   };

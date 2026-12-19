@@ -1,3 +1,4 @@
+/* @versione 1.23 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -122,3 +123,28 @@ body.trucks .settore-nome { color: #3b4a3f; }
 .firma-salvata img { max-width: 100%; max-height: 120px; display: block; margin: 0 auto 4px; }
 .firma-salvata small { color: var(--grigio); font-size: 13px; }
 #btnSbloccaBio { margin-bottom: 14px; }
+
+/* ingranaggio con la G in alto a destra: apre le Impostazioni */
+header .ingranaggio { padding: 0 2px; display: inline-flex; align-items: center; }
+header .ingranaggio svg { width: 30px; height: 30px; display: block; }
+header .ingranaggio:active svg { transform: rotate(45deg); transition: transform .2s; }
+.scelta-pref { display: grid; gap: 10px; margin-bottom: 8px; }
+.scelta-pref input { width: 20px; height: 20px; }
+.nota-piccola.sinistra { text-align: left; margin: 4px 0 0; }
+.grande.pericolo { color: var(--rosso); border-color: var(--rosso); background: #fff; }
+#v-impostazioni .info { margin: 4px 0 10px; }
+#iChi, #iVersione, #iAgg { background: none; padding: 0; margin: 2px 0; font-size: 15px; color: var(--testo); }
+#iChi { font-weight: 600; }
+#btnAggCerca { margin-top: 8px; }
+
+/* aggiornamenti dell'app */
+#aggObbl { position: fixed; inset: 0; z-index: 60; background: var(--blu); display: flex; align-items: center; justify-content: center; padding: 20px; }
+#aggObbl .scheda { width: min(420px, 100%); text-align: center; }
+#aggBanner { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; align-items: center; justify-content: center; gap: 12px;
+  background: #222; color: #fff; padding: 10px 14px; padding-bottom: max(10px, env(safe-area-inset-bottom)); font-size: 15px; }
+#aggBanner button { min-height: 38px; }
+body.con-banner main { padding-bottom: 90px; }
+body.con-banner #toast { bottom: 84px; }
+#dlgBio { width: min(92vw, 420px); }
+#dlgBio h3 { margin: 4px 0 8px; }
+#dlgBio p { margin: 0 0 14px; }

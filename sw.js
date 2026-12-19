@@ -1,35 +1,67 @@
-// Tiene l'app sul telefono così si apre anche senza campo.
-var CACHE = 'interventi-vp-v30';
+// Tiene l'app sul dispositivo: si apre subito dalla copia salvata, anche senza campo.
+// Le versioni nuove si scaricano in sottofondo e partono quando l'app lo chiede
+// (tocco su "Aggiorna", oppure da sola se l'aggiornamento e' obbligatorio).
+var VER = '1.23';
+var CACHE = 'interventi-vp-' + VER;
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-180.png', 'icona-512-mask.png', 'logo-penta.png', 'logo-trucks.png'];
+// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.23"):
+// se GitHub da' ancora un file vecchio, l'installazione si ferma e si riprova piu' tardi
+var CONTROLLATI = ['./', 'index.html', 'app.css', 'app.js'];
+
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) { return c.addAll(FILE).then(function () { return c.add(new Request(JSPDF, { mode: 'cors' })); }); }).then(function () { return self.skipWaiting(); }));
+  e.waitUntil(caches.open(CACHE).then(function (c) {
+    return Promise.all(FILE.map(function (f) {
+      // 'reload': sempre dal sito, mai da una copia vecchia del browser
+      return fetch(new Request(f, { cache: 'reload', credentials: 'same-origin' })).then(function (r) {
+        if (!r.ok) throw new Error(f + ': ' + r.status);
+        if (CONTROLLATI.indexOf(f) < 0) return c.put(f, r);
+        return r.clone().text().then(function (t) {
+          if (t.indexOf('@versione ' + VER) < 0) throw new Error(f + ': non ancora aggiornato');
+          return c.put(f, r);
+        });
+      });
+    })).then(function () {
+      // la libreria PDF non cambia: la copio dalla versione di prima se c'e', altrimenti la scarico
+      return caches.match(JSPDF).then(function (r) { return r ? c.put(JSPDF, r) : c.add(new Request(JSPDF, { mode: 'cors' })); });
+    });
+  }));
+  // niente skipWaiting qui: la versione nuova parte solo quando l'app la attiva
 });
+
 self.addEventListener('activate', function (e) {
   e.waitUntil(caches.keys().then(function (k) {
-    return Promise.all(k.filter(function (n) { return n !== CACHE; }).map(function (n) { return caches.delete(n); }));
+    return Promise.all(k.filter(function (n) { return n !== CACHE && n.indexOf('interventi-vp-') === 0; }).map(function (n) { return caches.delete(n); }));
   }).then(function () { return self.clients.claim(); }));
 });
-// stesso sito: prima la rete (per avere sempre l'ultima versione), se manca il campo uso la copia
+
+self.addEventListener('message', function (e) {
+  var d = e.data || {};
+  if (d.tipo === 'versione' && e.ports && e.ports[0]) e.ports[0].postMessage({ versione: VER });
+  if (d.tipo === 'attiva') self.skipWaiting();
+});
+
+// prima la copia salvata (apertura immediata); quello che non c'e' nella copia arriva dalla rete
 self.addEventListener('fetch', function (e) {
-  var u = new URL(e.request.url);
-  if (e.request.url === JSPDF) {
-    e.respondWith(caches.match(JSPDF).then(function (r) { return r || fetch(e.request); }));
+  var req = e.request;
+  if (req.method !== 'GET') return;
+  if (req.url === JSPDF) {
+    e.respondWith(caches.open(CACHE).then(function (c) { return c.match(JSPDF); }).then(function (r) { return r || fetch(req); }));
     return;
   }
-  if (e.request.method !== 'GET' || u.origin !== location.origin) return;
-  var rete = new Promise(function (ok, ko) {
-    var t = setTimeout(function () { ko(new Error('lento')); }, 4000);
-    // no-cache: chiede sempre al sito se il file e' cambiato (senza aspettare i 10 minuti di GitHub)
-    fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (r) { clearTimeout(t); ok(r); }, function (x) { clearTimeout(t); ko(x); });
-  });
-  e.respondWith(rete.then(function (r) {
-    // salvo la copia solo se la risposta e' buona (un errore momentaneo di GitHub non deve finire nella copia offline)
-    if (r.ok) { var copia = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copia); }); }
-    else if (r.status >= 500) throw new Error('sito non disponibile');
-    return r;
-  }).catch(function () {
-    return caches.match(e.request, { ignoreSearch: true }).then(function (r) { return r || caches.match('index.html'); });
+  var u = new URL(req.url);
+  if (u.origin !== location.origin) return;
+  if (/\/versione\.json$/.test(u.pathname)) return;  // il controllo aggiornamenti va sempre in rete
+  e.respondWith(caches.open(CACHE).then(function (c) {
+    return c.match(req, { ignoreSearch: true }).then(function (r) {
+      if (r) return r;
+      return fetch(req).catch(function (err) {
+        // senza rete: la pagina dell'app (solo per la cartella dell'app, non per altre sotto-cartelle)
+        var base = new URL('./', self.registration.scope).pathname;
+        if (req.mode === 'navigate' && (u.pathname === base || u.pathname === base + 'index.html')) return c.match('index.html');
+        throw err;
+      });
+    });
   }));
 });

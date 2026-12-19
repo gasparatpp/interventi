@@ -1,0 +1,5 @@
+{
+  "versione": "1.23",
+  "minima": "1.23",
+  "nota": "minima = versione piu' vecchia ancora permessa. Se e' piu' alta di quella sul dispositivo, l'app si blocca finche' non si aggiorna (aggiornamenti importanti o di sicurezza)."
+}

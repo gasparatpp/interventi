@@ -210,7 +210,7 @@
     return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda'),
       chiaveFirma ? idb.get('kv', chiaveFirma).catch(function () { return null; }) : null]).then(function (r) {
       cacheSugg = {};
-      firmaSalvata = r[3] && imgFirma(r[3].img) ? r[3] : null;
+      firmaSalvata = r[3] && imgFirma(r[3].img) ? r[3] : null;  // una firma "da eliminare" non ha immagine
       var a = r[0];
       // archivio della versione 1.2 (solo Volvo Penta): lo sposto nella sezione P
       if (a && !a.P) a = { clienti: a.clienti || [], minutiPin: a.minutiPin, aggiornato: a.aggiornato,
@@ -268,14 +268,18 @@
     return passo().then(function () {
       return caricaBozze();
     }).then(function () {
-      return api('sincronizza', {}, 60);
+      return inviaFirma();
+    }).then(function () {
+      return idb.get('kv', 'firma:' + sess.sigla).catch(function () { return null; });
+    }).then(function (f) {
+      return api('sincronizza', { firmaAgg: f && f.agg || '' }, 60);
     }).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
       archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
         P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
         T: mappaTrucks(r.trucks), bozze: r.bozze || [], supervisore: !!r.supervisore, numeri: r.numeri || null };
       vistaSettore();
-      return idb.put('kv', archivio, 'dati').then(pulisciRapporti).then(controllaBozze);
+      return idb.put('kv', archivio, 'dati').then(function () { return riceviFirma(r.firma); }).then(pulisciRapporti).then(controllaBozze);
     }).then(function () {
       if (errore) toast('Non inviato: ' + errore, 7000);
       else if (manuale) toast('Dati aggiornati');
@@ -395,6 +399,8 @@
     $('btnIndietro').hidden = v === 'home' || v === 'login' || (v === 'scelta' && pila.length < 2);
     window.scrollTo(0, 0);
     aggiornaVista();
+    // la parte impronta si ridisegna solo entrando (una sincronizzazione non deve chiudere il campo PIN mentre si scrive)
+    if (v === 'impostazioni') disegnaBio();
   }
   function indietro() {
     if (pila.length > 1) { pila.pop(); mostra(pila[pila.length - 1]); } else { pila = ['home']; mostra('home'); }
@@ -411,7 +417,7 @@
     if (v === 'storico') disegnaStorico();
     if (v === 'motore') disegnaMotore();
     if (v === 'promemoria') disegnaPromemoria();
-    if (v === 'impostazioni') disegnaImpostazioni();
+    if (v === 'impostazioni') disegnaFirmaSalvata();
   }
   // gli elenchi per i suggerimenti si ricalcolano solo quando arrivano dati nuovi, non a ogni lettera
   var cacheSugg = {};
@@ -1146,7 +1152,7 @@
   var ctxF, disegnando = false, haTratti = false;
   function apriFirma(chi) {
     firmaChi = chi;
-    $('fTitolo').textContent = chi === 'salvata' ? 'La tua firma (resta salvata su questo dispositivo)' : chi === 'tecnico' ? 'Firma del tecnico' : 'Firma del cliente';
+    $('fTitolo').textContent = chi === 'salvata' ? 'La tua firma (verrà salvata)' : chi === 'tecnico' ? 'Firma del tecnico' : 'Firma del cliente';
     $('dlgFirma').showModal();
     var c = $('fCanvas'), r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
     c.width = r.width * dpr; c.height = r.height * dpr;
@@ -1176,7 +1182,7 @@
     $('dlgFirma').close();
     if (chi === 'salvata') {
       if (!img) { toast('Firma vuota: non salvata'); return; }
-      salvaFirmaTecnico(img).then(function () { toast('Firma salvata: verrà messa da sola nei nuovi rapporti', 4000); disegnaImpostazioni(); });
+      salvaFirmaTecnico(img).then(function () { toast('Firma salvata: verrà messa da sola nei nuovi rapporti, anche sugli altri tuoi dispositivi', 4500); disegnaFirmaSalvata(); });
       return;
     }
     if (!form) return;
@@ -1185,7 +1191,7 @@
     // la prima volta che il tecnico firma, chiedo una sola volta se vuole salvarla
     if (chi === 'tecnico' && img && !firmaSalvata && sess && !localStorage.getItem('vp_firma_chiesta_' + sess.sigla)) {
       localStorage.setItem('vp_firma_chiesta_' + sess.sigla, '1');
-      if (confirm('Vuoi salvare questa firma su questo dispositivo? Così viene messa da sola nei prossimi rapporti.\n\nPuoi cambiarla o eliminarla quando vuoi da "Impostazioni", in fondo alla pagina iniziale.'))
+      if (confirm('Vuoi salvare questa firma? Così viene messa da sola nei prossimi rapporti, anche sugli altri tuoi dispositivi.\n\nPuoi cambiarla o eliminarla quando vuoi da "Impostazioni", in fondo alla pagina iniziale.'))
         salvaFirmaTecnico(img).then(function () { toast('Firma salvata'); });
     }
   };
@@ -1624,30 +1630,66 @@
   }
 
   /* ---------------- impostazioni: firma salvata e sblocco con impronta ---------------- */
-  // La firma del tecnico resta solo su questo dispositivo (chiave firma:<sigla>) e si cancella
-  // con tutto il resto se il dispositivo viene disattivato o bloccato.
+  // La firma del tecnico sta sul dispositivo (chiave firma:<sigla>) e una copia va nella cartella privata
+  // "Firme tecnici" su Drive: così arriva da sola su tutti i dispositivi dello stesso tecnico.
+  // { img, quando, agg = versione arrivata da Google, daInviare = true | 'elimina' finché Google non l'ha ricevuta }
   var firmaSalvata = null;
   function imgFirma(s) { return /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/]+=*$/.test(String(s || '')) ? s : ''; }
+  function ricaricaFirma() {
+    if (!sess) return Promise.resolve();
+    return idb.get('kv', 'firma:' + sess.sigla).then(function (r) { firmaSalvata = r && imgFirma(r.img) ? r : null; }).catch(function () {});
+  }
   function salvaFirmaTecnico(img) {
     if (!sess || !sess.sigla) return Promise.resolve();
-    var k = 'firma:' + sess.sigla;
-    if (!imgFirma(img)) { firmaSalvata = null; return idb.del('kv', k); }
-    firmaSalvata = { img: img, quando: new Date().toISOString() };
-    return idb.put('kv', firmaSalvata, k);
+    var ora = new Date().toISOString();
+    var rec = imgFirma(img) ? { img: img, quando: ora, daInviare: true } : { img: '', quando: ora, daInviare: 'elimina' };
+    firmaSalvata = rec.img ? rec : null;
+    return idb.put('kv', rec, 'firma:' + sess.sigla).then(function () {
+      // la mando subito; senza campo parte alla prossima sincronizzazione
+      if (navigator.onLine) inviaFirma().then(ricaricaFirma).then(function () { if (vistaAttuale() === 'impostazioni') disegnaFirmaSalvata(); });
+    });
   }
-  function disegnaImpostazioni() {
+  function inviaFirma() {
+    if (!sess) return Promise.resolve();
+    var sigla = sess.sigla, k = 'firma:' + sigla;
+    return idb.get('kv', k).then(function (loc) {
+      if (!loc || !(loc.daInviare || (imgFirma(loc.img) && !loc.agg))) return;
+      var elimina = loc.daInviare === 'elimina';
+      return api('salvaFirma', { img: elimina ? '' : loc.img }, 60).then(function (r) {
+        if (!r || !r.ok) return;  // si riprova alla prossima sincronizzazione
+        return idb.get('kv', k).then(function (cur) {
+          // se intanto è stata cambiata di nuovo, parte al prossimo giro
+          if (!sess || sess.sigla !== sigla || !cur || cur.quando !== loc.quando) return;
+          return elimina ? idb.del('kv', k) : idb.put('kv', { img: cur.img, quando: cur.quando, agg: r.agg }, k);
+        });
+      });
+    }).catch(function () { /* senza campo: riprovo dopo */ });
+  }
+  // firma arrivata da Google con la sincronizzazione (cambiata o eliminata su un altro dispositivo, o dall'ufficio)
+  function riceviFirma(f) {
+    if (!f || !sess) return Promise.resolve();
+    var k = 'firma:' + sess.sigla;
+    return idb.get('kv', k).then(function (loc) {
+      if (loc && (loc.daInviare || (imgFirma(loc.img) && !loc.agg))) return;  // vince la modifica fatta qui, non ancora inviata
+      if (!f.agg) { if (loc) return idb.del('kv', k); return; }
+      if (loc && loc.agg === f.agg) return;
+      if (!imgFirma(f.img)) return;
+      return idb.put('kv', { img: f.img, quando: f.agg, agg: f.agg }, k);
+    }).catch(function () {});
+  }
+  function disegnaFirmaSalvata() {
     if (!sess) return;
-    var f = firmaSalvata && imgFirma(firmaSalvata.img);
-    $('iFirma').innerHTML = f ? '<img src="' + f + '" alt="firma salvata"><small>Salvata il ' + esc(new Date(firmaSalvata.quando).toLocaleDateString('it-IT')) + '</small>'
+    var f = firmaSalvata && imgFirma(firmaSalvata.img), daInviare = f && (firmaSalvata.daInviare || !firmaSalvata.agg);
+    $('iFirma').innerHTML = f ? '<img src="' + f + '" alt="firma salvata"><small>Salvata il ' + esc(new Date(firmaSalvata.quando).toLocaleDateString('it-IT')) +
+      (daInviare ? ' · arriverà sugli altri tuoi dispositivi appena c\'è connessione' : '') + '</small>'
       : '<p class="vuoto">Nessuna firma salvata: nei rapporti firmi ogni volta.</p>';
     $('btnFirmaSalva').textContent = f ? 'Cambia la firma' : 'Disegna la firma';
     $('btnFirmaElimina').hidden = !f; $('btnFirmaSalva').style.gridColumn = f ? '' : '1 / -1';
-    disegnaBio();
   }
   $('btnFirmaSalva').onclick = function () { apriFirma('salvata'); };
   $('btnFirmaElimina').onclick = function () {
-    if (!confirm('Eliminare la firma salvata?\n\nNei prossimi rapporti dovrai firmare ogni volta. I rapporti già fatti o già iniziati non cambiano.')) return;
-    salvaFirmaTecnico('').then(function () { toast('Firma eliminata'); disegnaImpostazioni(); });
+    if (!confirm('Eliminare la firma salvata?\n\nViene tolta anche dagli altri tuoi dispositivi. Nei prossimi rapporti dovrai firmare ogni volta. I rapporti già fatti o già iniziati non cambiano.')) return;
+    salvaFirmaTecnico('').then(function () { toast('Firma eliminata'); disegnaFirmaSalvata(); });
   };
 
   // Sblocco con impronta / volto / Windows Hello (WebAuthn). È una comodità al posto del PIN:

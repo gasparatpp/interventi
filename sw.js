@@ -1,5 +1,5 @@
 // Tiene l'app sul telefono così si apre anche senza campo.
-var CACHE = 'interventi-vp-v28';
+var CACHE = 'interventi-vp-v29';
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-180.png', 'icona-512-mask.png', 'logo-penta.png', 'logo-trucks.png'];
@@ -25,8 +25,9 @@ self.addEventListener('fetch', function (e) {
     fetch(e.request.url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (r) { clearTimeout(t); ok(r); }, function (x) { clearTimeout(t); ko(x); });
   });
   e.respondWith(rete.then(function (r) {
-    var copia = r.clone();
-    caches.open(CACHE).then(function (c) { c.put(e.request, copia); });
+    // salvo la copia solo se la risposta e' buona (un errore momentaneo di GitHub non deve finire nella copia offline)
+    if (r.ok) { var copia = r.clone(); caches.open(CACHE).then(function (c) { c.put(e.request, copia); }); }
+    else if (r.status >= 500) throw new Error('sito non disponibile');
     return r;
   }).catch(function () {
     return caches.match(e.request, { ignoreSearch: true }).then(function (r) { return r || caches.match('index.html'); });

@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.17';
+  var VERSIONE = '1.18';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -312,7 +312,11 @@
   function pulisciRapporti() {
     return idb.all('rapporti').then(function (l) {
       var inviati = l.filter(function (r) { return r.inviato; }).sort(function (a, b) { return String(b.creato).localeCompare(String(a.creato)); });
-      return Promise.all(inviati.slice(40).map(function (r) { return idb.del('rapporti', r.commessa); }));
+      // un rapporto già inviato che non c'è più nel foglio (riga tolta a mano dall'ufficio) sparisce anche dal telefono
+      var sulServer = {};
+      ['P', 'T'].forEach(function (k) { ((archivio[k] || {}).interventi || []).forEach(function (i) { sulServer[i.Commessa] = 1; }); });
+      var tolti = inviati.filter(function (r) { return !sulServer[r.commessa]; });
+      return Promise.all(inviati.slice(40).concat(tolti).map(function (r) { return idb.del('rapporti', r.commessa); }));
     });
   }
   function aggiornaStato() {
@@ -1320,7 +1324,10 @@
     var haPdf = !!(loc && loc.pdf) && !ann;
     $('rAzioni').hidden = !haPdf;
     var puo = !ann && puoAnnullare(i);
-    $('btnAnnullaRifai').hidden = !puo; $('rAnnullaInfo').hidden = !puo;
+    // annullato ma il rapporto corretto non è stato salvato (es. correzione lasciata a metà): si può rifare
+    var rifai = ann && !nuovo && puoRifare(i);
+    $('btnAnnullaRifai').hidden = !puo && !rifai; $('rAnnullaInfo').hidden = !puo;
+    $('btnAnnullaRifai').textContent = rifai ? 'Rifai il rapporto corretto' : 'Annulla e rifai questo rapporto';
     if (puo) {
       var d = quandoRegistrato(i);
       $('rAnnullaInfo').textContent = archivio.supervisore ? 'Come responsabile puoi annullarlo in qualsiasi momento.'
@@ -1368,8 +1375,32 @@
     fr.src = url;
   };
 
+  function puoRifare(i) {
+    return !!sess && (archivio.supervisore || i.Tecnico === sess.sigla || i.AnnullatoDa === sess.sigla);
+  }
+  function prossimaRevisione(c) {
+    var base = String(c).replace(/-R\d+$/, ''), max = 0;
+    interventiTutti().forEach(function (x) { var m = String(x.Commessa).match(/-R(\d+)$/); if (m && x.Commessa.indexOf(base + '-R') === 0) max = Math.max(max, Number(m[1])); });
+    return base + '-R' + (max + 1);
+  }
+  // apre il modulo del rapporto corretto, già compilato con i dati di quello annullato
+  function apriRevisione(i, loc, settore, revisione) {
+    salvaSubito();
+    var f = formVuoto();
+    ['data', 'matricola', 'tipoMotore', 'oreMotore', 'cliente', 'indirizzoCliente', 'lavori', 'noteInterne', 'luogo', 'lat', 'lon', 'precisione', 'firmatario'].forEach(function (k) {
+      var v = loc ? loc[k] : { data: i.Data, matricola: i.Matricola, tipoMotore: i.TipoMotore, oreMotore: i.OreMotore, cliente: i.Cliente, indirizzoCliente: i.IndirizzoCliente,
+        lavori: i.LavoriEseguiti, noteInterne: i.NoteInterne, luogo: i.LuogoIntervento, lat: i.Lat, lon: i.Lon, precisione: i.Precisione, firmatario: i.FirmatarioCliente }[k];
+      if (v != null) f[k] = String(v);
+    });
+    if (loc && loc.foto && loc.foto.length) f.foto = loc.foto.slice();
+    if (loc && loc.fotoNelPdf === false) f.fotoNelPdf = false;
+    f.settore = settore; f.revisione = revisione; f.sostituisce = i.Commessa;
+    form = f; salvaBozza();
+    vai('nuovo', true); mostraForm();
+  }
   $('btnAnnullaRifai').onclick = function () {
     var i = rapportoAperto, loc = rapportoLocale, settore = S();
+    if (i && annullato(i) && puoRifare(i)) { apriRevisione(i, loc, settore, prossimaRevisione(i.Commessa)); return; }
     if (!i || !puoAnnullare(i)) return;
     if (!navigator.onLine) { toast('Per annullare un rapporto serve la connessione'); return; }
     if (!confirm('Annullare il rapporto ' + numLeg(i.Commessa) + '?\n\nNon viene cancellato: resta nell\'archivio segnato ANNULLATO. ' +
@@ -1386,18 +1417,7 @@
       ((archivio[settore] || {}).interventi || []).concat(dati.interventi).forEach(function (x) { if (x.Commessa === i.Commessa) x.Stato = 'ANNULLATO'; });
       var segna = loc ? idb.put('rapporti', Object.assign({}, loc, { annullato: true })) : Promise.resolve();
       return segna.then(function () {
-        salvaSubito();
-        var f = formVuoto();
-        ['data', 'matricola', 'tipoMotore', 'oreMotore', 'cliente', 'indirizzoCliente', 'lavori', 'noteInterne', 'luogo', 'lat', 'lon', 'precisione', 'firmatario'].forEach(function (k) {
-          var v = loc ? loc[k] : { data: i.Data, matricola: i.Matricola, tipoMotore: i.TipoMotore, oreMotore: i.OreMotore, cliente: i.Cliente, indirizzoCliente: i.IndirizzoCliente,
-            lavori: i.LavoriEseguiti, noteInterne: i.NoteInterne, luogo: i.LuogoIntervento, lat: i.Lat, lon: i.Lon, precisione: i.Precisione, firmatario: i.FirmatarioCliente }[k];
-          if (v != null) f[k] = String(v);
-        });
-        if (loc && loc.foto && loc.foto.length) f.foto = loc.foto.slice();
-        if (loc && loc.fotoNelPdf === false) f.fotoNelPdf = false;
-        f.settore = settore; f.revisione = r.revisione; f.sostituisce = i.Commessa;
-        form = f; salvaBozza();
-        vai('nuovo', true); mostraForm();
+        apriRevisione(i, loc, settore, r.revisione);
         toast('Rapporto ' + numLeg(i.Commessa) + ' annullato: ora correggi e salva il ' + numLeg(r.revisione), 6000);
         sincronizza(false).then(function () {
           // ore/km del motore ricalcolati dal server senza il rapporto annullato
@@ -1406,7 +1426,7 @@
       });
     }).catch(function (e) {
       toast('Non annullato: ' + (e.name === 'AbortError' ? 'connessione troppo lenta, riprova' : e.message), 6000);
-    }).finally(function () { btn.disabled = false; btn.textContent = 'Annulla e rifai questo rapporto'; });
+    }).finally(function () { btn.disabled = false; if (rapportoAperto) disegnaRapporto(false); });
   };
 
   /* ---------------- storico ---------------- */

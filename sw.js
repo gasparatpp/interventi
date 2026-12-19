@@ -1,12 +1,12 @@
 // Tiene l'app sul dispositivo: si apre subito dalla copia salvata, anche senza campo.
 // Le versioni nuove si scaricano in sottofondo e partono quando l'app lo chiede
 // (tocco su "Aggiorna", oppure da sola se l'aggiornamento e' obbligatorio).
-var VER = '1.23';
+var VER = '1.24';
 var CACHE = 'interventi-vp-' + VER;
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-180.png', 'icona-512-mask.png', 'logo-penta.png', 'logo-trucks.png'];
-// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.23"):
+// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.24"):
 // se GitHub da' ancora un file vecchio, l'installazione si ferma e si riprova piu' tardi
 var CONTROLLATI = ['./', 'index.html', 'app.css', 'app.js'];
 
@@ -42,7 +42,8 @@ self.addEventListener('message', function (e) {
   if (d.tipo === 'attiva') self.skipWaiting();
 });
 
-// prima la copia salvata (apertura immediata); quello che non c'e' nella copia arriva dalla rete
+// prima la copia salvata (apertura immediata); quello che non c'e' nella copia arriva dalla rete.
+// ignoreSearch: icona-192.png?v=2 (nome nuovo nel manifest, cosi' il telefono si accorge dell'icona nuova) = icona-192.png
 self.addEventListener('fetch', function (e) {
   var req = e.request;
   if (req.method !== 'GET') return;

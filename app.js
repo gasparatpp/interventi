@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.24
+// @versione 1.25
 (function () {
   'use strict';
-  var VERSIONE = '1.24';
+  var VERSIONE = '1.25';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -653,7 +653,8 @@
     var minuti = Number(dati && dati.minutiPin) || CFG.MINUTI_BLOCCO || 20;
     if (Date.now() - ultima > minuti * 60000) blocca();
   }
-  function blocca() {
+  // manuale = "Blocca l'app adesso": in quel caso l'impronta non si chiede da sola subito
+  function blocca(manuale) {
     bloccata = true;
     if ($('dlgFirma').open) $('dlgFirma').close();
     if ($('dlgBio').open) { bioSenzaRisposta = true; $('dlgBio').close(); }  // si richiede dopo lo sblocco col PIN
@@ -663,8 +664,9 @@
       (n ? ' (tentativi PIN rimasti: ' + (MAX_ERR_PIN - n) + ')' : '');
     $('btnSbloccaBio').hidden = !bio; $('btnSbloccaBio').textContent = 'Sblocca con ' + nomeBio();
     $('btnSblocca').classList.toggle('primario', !bio);
-    // con l'impronta attiva non apro la tastiera: si tocca il tasto grande
+    // con l'impronta attiva non apro la tastiera: l'impronta si chiede da sola (o col tasto grande)
     if (!bio) setTimeout(function () { $('bPin').focus(); }, 100);
+    else if (!manuale) setTimeout(provaBioSubito, 300);
   }
   function sbloccaOk() {
     localStorage.removeItem('vp_errpin');
@@ -684,17 +686,32 @@
     }).finally(function () { $('btnSblocca').disabled = false; });
   }
   $('btnSblocca').onclick = sblocca;
-  // l'impronta si chiede subito dentro il tocco (l'iPhone lo pretende); se non va resta il PIN
-  $('btnSbloccaBio').onclick = function () {
-    var btn = this; btn.disabled = true; $('bErrore').textContent = '';
+  // sblocco con impronta / volto / Windows Hello; se non va resta il PIN
+  var bioInCorso = false, bioUltimaProva = 0;
+  function sbloccoConBio(auto) {
+    var btn = $('btnSbloccaBio');
+    if (bioInCorso) return;
+    bioInCorso = true; btn.disabled = true; $('bErrore').textContent = '';
     verificaBio().then(function () { if (bloccata && sess) sbloccaOk(); }).catch(function (e) {
+      // richiesta automatica annullata (o il dispositivo vuole prima un tocco): resta il tasto, senza messaggi
+      if (auto && e && e.name === 'NotAllowedError') return;
       $('bErrore').textContent = (e && e.name === 'NotAllowedError' ? 'Annullato o non riconosciuto' : 'Sblocco con ' + nomeBio() + ' non riuscito') + ': riprova oppure scrivi il PIN';
-    }).finally(function () { btn.disabled = false; });
-  };
+    }).finally(function () { bioInCorso = false; btn.disabled = false; bioUltimaProva = Date.now(); });
+  }
+  // appena compare il blocco (o si torna sull'app bloccata) l'impronta / il volto / Windows Hello si chiede da solo.
+  // Una volta sola: se si annulla, resta il tasto "Sblocca con ..." e il PIN (niente richieste a ripetizione)
+  function provaBioSubito() {
+    if (!bloccata || !sess || !bioAttivo() || document.hidden || bioInCorso || !$('aggObbl').hidden) return;
+    if (Date.now() - bioUltimaProva < 4000) return;
+    bioUltimaProva = Date.now();
+    sbloccoConBio(true);
+  }
+  // dentro il tocco (l'iPhone lo pretende); se non va resta il PIN
+  $('btnSbloccaBio').onclick = function () { sbloccoConBio(false); };
   $('bPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') sblocca(); });
   ['pointerdown', 'keydown', 'input'].forEach(function (ev) { document.addEventListener(ev, segnaAttivita, true); });
   setInterval(controllaBlocco, 20000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) controllaBlocco(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { controllaBlocco(); provaBioSubito(); } });
 
   // Il lavoro non ancora inviato (rapporti firmati, promemoria, interventi non finiti) non si butta:
   // se il dispositivo viene bloccato resta qui, nascosto e non leggibile dall'app, e riparte da solo
@@ -1670,10 +1687,12 @@
       if (navigator.onLine) inviaFirma().then(ricaricaFirma).then(function () { if (vistaAttuale() === 'impostazioni') disegnaFirmaSalvata(); });
     });
   }
+  var firmaInVolo = null;  // un invio alla volta: se Google e' lento non ne partono altri uguali
   function inviaFirma() {
     if (!sess) return Promise.resolve();
+    if (firmaInVolo) return firmaInVolo;
     var sigla = sess.sigla, k = 'firma:' + sigla;
-    return idb.get('kv', k).then(function (loc) {
+    firmaInVolo = idb.get('kv', k).then(function (loc) {
       if (!loc || !(loc.daInviare || (imgFirma(loc.img) && !loc.agg))) return;
       var elimina = loc.daInviare === 'elimina';
       return api('salvaFirma', { img: elimina ? '' : loc.img }, 60).then(function (r) {
@@ -1684,7 +1703,8 @@
           return elimina ? idb.del('kv', k) : idb.put('kv', { img: cur.img, quando: cur.quando, agg: r.agg }, k);
         });
       });
-    }).catch(function () { /* senza campo: riprovo dopo */ });
+    }).catch(function () { /* senza campo: riprovo dopo */ }).then(function () { firmaInVolo = null; });
+    return firmaInVolo;
   }
   // firma arrivata da Google con la sincronizzazione (cambiata o eliminata su un altro dispositivo, o dall'ufficio)
   function riceviFirma(f) {
@@ -1956,7 +1976,7 @@
   $('btnBloccaOra').onclick = function () {
     if (!sess || !sess.pinHash) return;
     localStorage.setItem('vp_attivita', '0');
-    blocca();
+    blocca(true);
   };
   $('btnBioPin').onclick = controllaPinBio;
   $('iPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') controllaPinBio(); });

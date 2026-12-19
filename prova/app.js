@@ -1,0 +1,1833 @@
+/* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
+(function () {
+  'use strict';
+  var VERSIONE = '1.22 PROVA';
+  var CFG = window.CONFIG || {};
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ---------------- archivio locale (IndexedDB) ---------------- */
+  var dbP = new Promise(function (ok, ko) {
+    var r = indexedDB.open('interventi-vp', 1);
+    r.onupgradeneeded = function () {
+      var d = r.result;
+      d.createObjectStore('kv');
+      d.createObjectStore('coda', { keyPath: 'id', autoIncrement: true });
+      d.createObjectStore('rapporti', { keyPath: 'commessa' });
+    };
+    r.onsuccess = function () { ok(r.result); };
+    r.onerror = function () { ko(r.error); };
+  });
+  function tx(store, modo, fn) {
+    return dbP.then(function (d) {
+      return new Promise(function (ok, ko) {
+        var t = d.transaction(store, modo);
+        var s = t.objectStore(store);
+        var res = fn(s);
+        t.oncomplete = function () { ok(res && 'result' in res ? res.result : res); };
+        t.onerror = function () { ko(t.error); };
+        t.onabort = function () { ko(t.error || new Error('Memoria del telefono piena?')); };
+      });
+    });
+  }
+  var idb = {
+    get: function (st, k) { return tx(st, 'readonly', function (s) { return s.get(k); }); },
+    put: function (st, v, k) { return tx(st, 'readwrite', function (s) { return k === undefined ? s.put(v) : s.put(v, k); }); },
+    del: function (st, k) { return tx(st, 'readwrite', function (s) { return s.delete(k); }); },
+    all: function (st) { return tx(st, 'readonly', function (s) { return s.getAll(); }); },
+    chiavi: function (st) { return tx(st, 'readonly', function (s) { return s.getAllKeys(); }); }
+  };
+
+  /* ---------------- stato ---------------- */
+  var sess = JSON.parse(localStorage.getItem('vp_sess') || 'null');
+  var dati = { clienti: [], motori: [], interventi: [], promemoria: [] };  // dati della sezione aperta
+  var archivio = archivioVuoto();  // tutte e due le sezioni
+  var rapportiLocali = [];  // rapporti della sezione aperta
+  var rapportiTutti = [];
+
+  // due sezioni: P = Volvo Penta (motori, ore), T = Volvo Trucks (camion, targa, km)
+  var SET = {
+    P: { nome: 'Volvo Penta', chiave: 'Matricola', chiaveLunga: 'Matricola motore', tipo: 'Tipo motore', mis: 'Ore motore', unita: 'ore',
+         ultime: 'Ultime ore', oggetto: 'motore', Oggetto: 'Motore', plurale: 'Motori', pluraleMin: 'motori', riquadro: 'MOTORE', soglia: 25, pref: '' },
+    T: { nome: 'Volvo Trucks', chiave: 'Targa', chiaveLunga: 'Targa', tipo: 'Modello', mis: 'Km', unita: 'km',
+         ultime: 'Ultimi km', oggetto: 'veicolo', Oggetto: 'Veicolo', plurale: 'Veicoli', pluraleMin: 'veicoli', riquadro: 'VEICOLO', soglia: 2000, pref: 'T-' }
+  };
+  var settore = localStorage.getItem('vp_pref') || '';  // sezione aperta ('' = ancora da scegliere)
+  function S() { return settore === 'T' ? 'T' : 'P'; }
+  function ST(x) { return SET[x === 'T' ? 'T' : 'P']; }
+  function archivioVuoto() {
+    var v = function () { return { motori: [], interventi: [], promemoria: [], ultimoNumero: 0 }; };
+    return { clienti: [], P: v(), T: v() };
+  }
+  // i camion arrivano dal Foglio con targa/modello/km: li porto ai nomi usati nell'app
+  function mappaTrucks(t) {
+    t = t || {};
+    return {
+      ultimoNumero: t.ultimoNumero || 0,
+      motori: (t.veicoli || []).map(function (v) { return Object.assign({}, v, { Matricola: v.Targa, TipoMotore: v.Modello, UltimeOre: v.UltimiKm }); }),
+      interventi: (t.interventi || []).map(function (i) { return Object.assign({}, i, { Matricola: i.Targa, TipoMotore: i.Modello, OreMotore: i.Km }); }),
+      promemoria: (t.promemoria || []).map(function (p) { return Object.assign({}, p, { Matricola: p.Targa, ScadenzaOre: p.ScadenzaKm }); })
+    };
+  }
+  function vistaSettore() {
+    var x = archivio[S()] || archivioVuoto().P;
+    dati = { clienti: archivio.clienti || [], motori: x.motori || [], interventi: x.interventi || [], promemoria: x.promemoria || [],
+      ultimoNumero: x.ultimoNumero || 0, minutiPin: archivio.minutiPin, aggiornato: archivio.aggiornato };
+    ultimoNumeroServer = dati.ultimoNumero;
+    rapportiLocali = rapportiTutti.filter(function (r) { return (r.settore || 'P') === S(); });
+  }
+  var coda = [];
+  var ultimoNumeroServer = 0;
+  var form = null;            // intervento in compilazione
+  var rapportoAperto = null;  // intervento mostrato in v-rapporto
+  var tabStorico = 'motori';
+  var motoreAperto = '';
+
+  function serverUrl() { return (sess && sess.server) || CFG.SERVER_URL || ''; }
+  function oggi() { var d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+  function piuGiorni(n) { var d = new Date(Date.now() + n * 86400000); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+  function normM(m) { return S() === 'T' ? String(m || '').toUpperCase().replace(/[^A-Z0-9]/g, '') : String(m || '').toUpperCase().replace(/\s+/g, ''); }
+  function normT(t) { return String(t || '').toUpperCase().replace(/[^A-Z0-9]/g, ''); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function dataIt(iso) { if (!iso) return ''; var p = String(iso).slice(0, 10).split('-'); return p.length === 3 ? p[2] + '/' + p[1] + '/' + p[0] : iso; }
+  function toast(msg, ms) { var t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(function () { t.hidden = true; }, ms || 3000); }
+
+  /* ---------------- comunicazione con Google ---------------- */
+  function api(azione, corpo, secondi) {
+    var url = serverUrl();
+    if (!url) return Promise.reject(new Error('Indirizzo del server mancante'));
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, (secondi || 40) * 1000);
+    var body = Object.assign({ azione: azione, dispositivo: sess && sess.dispositivo, chiave: sess && sess.chiave, anno: String(new Date().getFullYear()) }, corpo || {});
+    return fetch(url, { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'text/plain;charset=utf-8' }, signal: ctl.signal, redirect: 'follow' })
+      .then(function (r) { if (!r.ok) throw new Error('Server: errore ' + r.status); return r.json(); })
+      .then(function (j) { if (j && j.revocato && azione !== 'attiva') { cancellaTutto('Questo dispositivo è stato bloccato dall\'ufficio. Serve una nuova attivazione.', true); throw new Error('Dispositivo bloccato'); } return j; })
+      .finally(function () { clearTimeout(timer); });
+  }
+
+  /* ---------------- dati uniti (server + locali non ancora inviati) ---------------- */
+  function interventiTutti() {
+    var visti = {};
+    var lista = dati.interventi.map(function (i) { visti[i.Commessa] = 1; return i; });
+    rapportiLocali.forEach(function (r) { if (!visti[r.commessa]) lista.push(formaServer(r)); });
+    return lista.sort(function (a, b) { return (b.Data + b.Commessa).localeCompare(a.Data + a.Commessa); });
+  }
+  function formaServer(r) {
+    return { Commessa: r.commessa, Data: r.data, Tecnico: r.tecnico, Matricola: normM(r.matricola), TipoMotore: r.tipoMotore,
+      Cliente: r.cliente, IndirizzoCliente: r.indirizzoCliente, OreMotore: r.oreMotore, LavoriEseguiti: r.lavori,
+      NoteInterne: r.noteInterne, LuogoIntervento: r.luogo, Lat: r.lat, Lon: r.lon, NumFoto: String((r.foto || []).length),
+      LinkPDF: r.linkPdf || '', _locale: true, _inviato: !!r.inviato, _settore: r.settore || 'P',
+      Stato: r.annullato ? 'ANNULLATO' : '', Sostituisce: r.sostituisce || '', RegistratoIl: '', _creato: r.creato };
+  }
+  /* ---------------- annulla e rifai ---------------- */
+  // 2026-MC-0003-R1 si mostra come "2026-MC-0003 rev.1"
+  function numLeg(c) { return String(c || '').replace(/-R(\d+)$/, ' rev.$1'); }
+  function annullato(i) { return !!i && i.Stato === 'ANNULLATO'; }
+  var ORE_ANNULLO = 24;
+  function quandoRegistrato(i) {
+    var s = String(i.RegistratoIl || '');
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)) return new Date(s.slice(0, 16).replace(' ', 'T'));
+    return i._creato ? new Date(i._creato) : null;
+  }
+  // il tecnico che l'ha fatto entro 24 ore, i supervisori sempre (il server ricontrolla comunque)
+  function puoAnnullare(i) {
+    if (!i || annullato(i) || (i._locale && !i._inviato)) return false;
+    if (archivio.supervisore) return true;
+    if (!sess || i.Tecnico !== sess.sigla) return false;
+    var d = quandoRegistrato(i);
+    return !!d && !isNaN(d) && Date.now() - d.getTime() <= ORE_ANNULLO * 3600000;
+  }
+  function motoriTutti() {
+    var mappa = {};
+    dati.motori.forEach(function (m) { mappa[normM(m.Matricola)] = Object.assign({}, m, { _foglio: true }); });
+    interventiTutti().slice().reverse().forEach(function (i) {
+      var k = normM(i.Matricola); if (!k || annullato(i)) return;
+      var m = mappa[k] || (mappa[k] = { Matricola: k, UltimeOre: '' });
+      // il foglio Motori comanda (anche se corretto a mano): lo superano solo
+      // gli interventi piu' recenti o quelli fatti qui e non ancora inviati
+      var vince = !m._foglio || !m.UltimoIntervento || i.Data > m.UltimoIntervento || (i._locale && !i._inviato);
+      if (!m.UltimoIntervento || i.Data >= m.UltimoIntervento) m.UltimoIntervento = i.Data;
+      if (vince) {
+        if (i.TipoMotore) m.TipoMotore = i.TipoMotore;
+        if (i.Cliente) { m.Cliente = i.Cliente; m.Indirizzo = i.IndirizzoCliente; }
+      }
+      if (Number(i.OreMotore) > (Number(m.UltimeOre) || 0)) m.UltimeOre = i.OreMotore;
+    });
+    var clientiPerNome = {};
+    clientiTutti().forEach(function (c) { clientiPerNome[normT(c.RagioneSociale)] = c; });
+    return Object.keys(mappa).map(function (k) {
+      var m = mappa[k]; var c = clientiPerNome[normT(m.Cliente)];
+      if (c && !m.Indirizzo) m.Indirizzo = c.Indirizzo;
+      return m;
+    }).sort(function (a, b) { return String(b.UltimoIntervento).localeCompare(String(a.UltimoIntervento)); });
+  }
+  function clientiTutti() {
+    var mappa = {};
+    dati.clienti.forEach(function (c) { mappa[normT(c.RagioneSociale)] = Object.assign({}, c); });
+    rapportiTutti.forEach(function (r) {
+      var k = normT(r.cliente); if (!k) return;
+      if (!mappa[k]) mappa[k] = { RagioneSociale: r.cliente, Indirizzo: r.indirizzoCliente };
+      else if (r.indirizzoCliente && !r.inviato && !mappa[k].Indirizzo) mappa[k].Indirizzo = r.indirizzoCliente;
+    });
+    return Object.keys(mappa).map(function (k) { return mappa[k]; })
+      .sort(function (a, b) { return a.RagioneSociale.localeCompare(b.RagioneSociale); });
+  }
+  function promemoriaTutti() {
+    var chiusi = {};
+    var mia = function (c) { return (c.dati.settore || 'P') === S(); };
+    coda.forEach(function (c) { if (c.tipo === 'chiudiPromemoria' && mia(c)) chiusi[c.dati.id] = 1; });
+    var lista = dati.promemoria.slice();
+    var visti = {}; lista.forEach(function (p) { visti[p.ID] = 1; });
+    coda.forEach(function (c) {
+      if (c.tipo === 'salvaPromemoria' && mia(c) && !visti[c.dati.id]) {
+        lista.push({ ID: c.dati.id, Matricola: normM(c.dati.matricola), Testo: c.dati.testo, ScadenzaData: c.dati.scadenzaData, ScadenzaOre: c.dati.scadenzaOre, _locale: true });
+      }
+    });
+    var motori = {}; motoriTutti().forEach(function (m) { motori[m.Matricola] = m; });
+    return lista.filter(function (p) { return !chiusi[p.ID]; }).map(function (p) {
+      var m = motori[normM(p.Matricola)];
+      var stato = 'ok', motivi = [];
+      if (p.ScadenzaData) {
+        if (p.ScadenzaData < oggi()) { stato = 'scaduto'; motivi.push('scaduto il ' + dataIt(p.ScadenzaData)); }
+        else if (p.ScadenzaData <= piuGiorni(7)) { stato = 'vicino'; motivi.push('entro il ' + dataIt(p.ScadenzaData)); }
+        else motivi.push('entro il ' + dataIt(p.ScadenzaData));
+      }
+      if (p.ScadenzaOre) {
+        var st = ST(S()), u = ' ' + st.unita, ogg = ' (' + st.oggetto + ' a ';
+        var ore = m ? Number(m.UltimeOre) || 0 : 0;
+        var manc = Number(p.ScadenzaOre) - ore;
+        if (m && ore && manc <= 0) { stato = 'scaduto'; motivi.push('a ' + p.ScadenzaOre + u + ogg + ore + ')'); }
+        else if (m && ore && manc <= st.soglia) { if (stato !== 'scaduto') stato = 'vicino'; motivi.push('mancano ' + manc + u); }
+        else motivi.push('a ' + p.ScadenzaOre + u + (ore ? ogg + ore + ')' : ''));
+      }
+      return Object.assign({}, p, { _stato: stato, _motivi: motivi.join(', '), _motore: m });
+    }).sort(function (a, b) {
+      var o = { scaduto: 0, vicino: 1, ok: 2 }; return o[a._stato] - o[b._stato] || String(a.ScadenzaData || 'z').localeCompare(String(b.ScadenzaData || 'z'));
+    });
+  }
+
+  function caricaLocale() {
+    var chiaveFirma = sess && sess.sigla ? 'firma:' + sess.sigla : '';
+    return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda'),
+      chiaveFirma ? idb.get('kv', chiaveFirma).catch(function () { return null; }) : null]).then(function (r) {
+      cacheSugg = {};
+      firmaSalvata = r[3] && imgFirma(r[3].img) ? r[3] : null;
+      var a = r[0];
+      // archivio della versione 1.2 (solo Volvo Penta): lo sposto nella sezione P
+      if (a && !a.P) a = { clienti: a.clienti || [], minutiPin: a.minutiPin, aggiornato: a.aggiornato,
+        P: { motori: a.motori || [], interventi: a.interventi || [], promemoria: a.promemoria || [], ultimoNumero: a.ultimoNumero || 0 }, T: archivioVuoto().T };
+      archivio = a || archivioVuoto();
+      archivio.bozze = archivio.bozze || [];
+      rapportiTutti = r[1] || [];
+      coda = r[2] || [];
+      vistaSettore();
+    });
+  }
+
+  /* ---------------- sincronizzazione ---------------- */
+  var sincInCorso = false;
+  function sincronizza(manuale) {
+    if (!sess || sincInCorso) return Promise.resolve();
+    if (!navigator.onLine) { aggiornaStato(); if (manuale) toast('Nessuna connessione: i dati restano sul telefono'); return Promise.resolve(); }
+    sincInCorso = true; aggiornaStato();
+    var errore = null, saltati = {}, giri = {};
+    var passo = function () {
+      return idb.all('coda').then(function (lista) {
+        coda = lista;
+        // un elemento rifiutato da Google si riprova dopo un'ora (o col tasto in alto), intanto passano gli altri
+        var el = lista.filter(function (x) {
+          return !saltati[x.id] && (manuale || !x.erroreIl || Date.now() - Date.parse(x.erroreIl) > 3600000);
+        })[0];
+        if (!el) return;
+        var corpo = {};
+        if (el.tipo === 'salvaIntervento') corpo.intervento = el.dati;
+        else if (el.tipo === 'salvaPromemoria') corpo.promemoria = el.dati;
+        else { corpo.id = el.dati.id; corpo.settore = el.dati.settore || 'P'; }
+        return api(el.tipo, corpo, el.tipo === 'salvaIntervento' ? 180 : 40).then(function (r) {
+          if (!r.ok && r.numeroOccupato && el.tipo === 'salvaIntervento' && (giri[el.id] = (giri[el.id] || 0) + 1) <= 3)
+            return rinumera(el, r.prossimo).then(passo);
+          if (!r.ok) {
+            // rifiutato (non e' un problema di rete): resta sul telefono con il motivo, e si va avanti con i successivi
+            errore = (el.dati && el.dati.commessa ? numLeg(el.dati.commessa) + ': ' : '') + (r.errore || 'errore sconosciuto');
+            saltati[el.id] = 1; el.errore = r.errore || 'errore sconosciuto'; el.erroreIl = new Date().toISOString();
+            return idb.put('coda', el).then(passo);
+          }
+          var dopo = Promise.resolve();
+          if (el.tipo === 'salvaIntervento') {
+            dopo = idb.get('rapporti', el.dati.commessa).then(function (rap) {
+              if (!rap) return;
+              rap.inviato = true; rap.linkPdf = r.linkPdf || rap.linkPdf; rap.cartella = r.cartella;
+              if (r.luogo && !rap.luogo) rap.luogoServer = r.luogo;
+              rap.foto = []; // le foto ora sono su Drive: libero spazio sul telefono
+              return idb.put('rapporti', rap);
+            });
+          }
+          return dopo.then(function () { return idb.del('coda', el.id); }).then(passo);
+        });
+      });
+    };
+    return passo().then(function () {
+      return caricaBozze();
+    }).then(function () {
+      return api('sincronizza', {}, 60);
+    }).then(function (r) {
+      if (!r.ok) throw new Error(r.errore);
+      archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
+        P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
+        T: mappaTrucks(r.trucks), bozze: r.bozze || [], supervisore: !!r.supervisore, numeri: r.numeri || null };
+      vistaSettore();
+      return idb.put('kv', archivio, 'dati').then(pulisciRapporti).then(controllaBozze);
+    }).then(function () {
+      if (errore) toast('Non inviato: ' + errore, 7000);
+      else if (manuale) toast('Dati aggiornati');
+    }).catch(function (e) {
+      if (manuale || errore) toast('Invio non riuscito: ' + (e.name === 'AbortError' ? 'connessione troppo lenta' : e.message), 5000);
+    }).finally(function () {
+      sincInCorso = false;
+      return caricaLocale().then(function () {
+        aggiornaStato(); aggiornaVista();
+        if (vistaAttuale() === 'rapporto' && rapportoAperto) {
+          var c = rapportoAperto.Commessa;
+          if (rinumerati[c]) apriRapporto(rinumerati[c]); else apriRapportoAggiorna(c);
+        }
+      });
+    });
+  }
+  // il numero era già stato usato da un altro intervento (stesso tecnico su due dispositivi senza internet):
+  // prendo il primo numero libero, rifaccio il PDF con il numero nuovo e lo rimetto in coda al suo posto
+  var rinumerati = {};
+  function rinumera(el, prossimoServer) {
+    var vecchio = el.dati.commessa;
+    var pref = vecchio.slice(0, vecchio.lastIndexOf('-') + 1);
+    return idb.all('rapporti').then(function (tutti) {
+      var max = Math.max((Number(prossimoServer) || 1) - 1, Number(localStorage.getItem('vp_num_' + pref)) || 0);
+      tutti.forEach(function (x) { if (String(x.commessa).indexOf(pref) === 0) max = Math.max(max, Number(x.commessa.slice(pref.length)) || 0); });
+      var nuovo = pref + String(max + 1).padStart(4, '0');
+      localStorage.setItem('vp_num_' + pref, String(max + 1));
+      var rap = tutti.filter(function (x) { return x.commessa === vecchio; })[0];
+      var fatto = rap ? creaPdf(Object.assign({}, rap, { commessa: nuovo })).then(function (pdf) {
+        var nuovoRap = Object.assign({}, rap, { commessa: nuovo, pdf: pdf, numeroPrima: vecchio });
+        el.dati.pdf = pdf;
+        return idb.put('rapporti', nuovoRap).then(function () { return idb.del('rapporti', vecchio); });
+      }) : Promise.resolve();
+      return fatto.then(function () {
+        el.dati.commessa = nuovo;
+        rinumerati[vecchio] = nuovo;
+        return idb.put('coda', el);
+      }).then(function () {
+        alert('Il numero ' + vecchio + ' era già stato usato da un altro tuo intervento (fatto su un altro dispositivo).\n\n' +
+          'Questo rapporto ora è il numero ' + nuovo + ' e il PDF è stato rifatto con il numero giusto.\n\n' +
+          'Se avevi già mandato al cliente il PDF con il numero ' + vecchio + ', mandagli quello nuovo.');
+      });
+    });
+  }
+  // tengo sul telefono gli ultimi 40 rapporti già inviati (per rimandarli al cliente)
+  function pulisciRapporti() {
+    return idb.all('rapporti').then(function (l) {
+      var inviati = l.filter(function (r) { return r.inviato; }).sort(function (a, b) { return String(b.creato).localeCompare(String(a.creato)); });
+      // un rapporto già inviato che non c'è più nel foglio (riga tolta a mano dall'ufficio) sparisce anche dal telefono
+      var sulServer = {};
+      ['P', 'T'].forEach(function (k) { ((archivio[k] || {}).interventi || []).forEach(function (i) { sulServer[i.Commessa] = 1; }); });
+      var tolti = inviati.filter(function (r) { return !sulServer[r.commessa]; });
+      return Promise.all(inviati.slice(40).concat(tolti).map(function (r) { return idb.del('rapporti', r.commessa); }));
+    });
+  }
+  function aggiornaStato() {
+    var b = $('statoRete');
+    var n = coda.length;
+    b.classList.toggle('offline', !navigator.onLine || n > 0);
+    b.textContent = sincInCorso ? 'Invio...' : !navigator.onLine ? 'Senza rete' + (n ? ' · ' + n : '') : n ? n + ' da inviare' : 'Aggiornato';
+    b.hidden = !sess;
+  }
+
+  /* ---------------- sezione Volvo Penta / Volvo Trucks ---------------- */
+  // scrive le etichette giuste (matricola/targa, ore/km...) e cambia il colore della barra
+  function applicaSettore() {
+    var st = ST(S());
+    document.body.classList.toggle('trucks', S() === 'T');
+    document.querySelectorAll('[data-et]').forEach(function (el) { el.textContent = st[el.dataset.et]; });
+    $('sCerca').placeholder = 'Cerca ' + st.chiave.toLowerCase() + ', cliente, commessa, testo...';
+    $('btnNuovoSuMotore').textContent = '+ Nuovo intervento su questo ' + st.oggetto;
+    $('pOreEt').textContent = 'Oppure a ' + (S() === 'T' ? 'km' : 'ore motore');
+    $('nMatricola').setAttribute('autocapitalize', 'characters');
+    $('hSettore').textContent = st.nome;
+    $('btnCambiaSettore').textContent = 'Passa a ' + ST(S() === 'T' ? 'P' : 'T').nome;
+  }
+  function scegliSettore(x, ricorda) {
+    settore = x === 'T' ? 'T' : 'P';
+    if (ricorda) localStorage.setItem('vp_pref', settore);
+    else if (ricorda === false) localStorage.removeItem('vp_pref');
+    form = null; motoreAperto = ''; rapportoAperto = null; tabStorico = 'motori'; $('sCerca').value = '';
+    vistaSettore();
+    pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home');
+  }
+  function apriScelta() {
+    $('scRicorda').checked = !!localStorage.getItem('vp_pref');
+    vai('scelta');
+  }
+  // dopo l'attivazione o all'avvio: se c'è una sezione preferita si apre quella, altrimenti si sceglie
+  function avviaSezione() {
+    if (settore) { vistaSettore(); pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); }
+    else { pila = ['scelta']; history.replaceState({ v: 'scelta' }, ''); $('scRicorda').checked = false; mostra('scelta'); }
+  }
+  document.querySelectorAll('[data-settore]').forEach(function (b) {
+    b.onclick = function () { scegliSettore(b.dataset.settore, $('scRicorda').checked); };
+  });
+  $('btnCambiaSettore').onclick = function () { scegliSettore(S() === 'T' ? 'P' : 'T'); };
+  $('btnScelta').onclick = apriScelta;
+  $('btnImpostazioni').onclick = function () { vai('impostazioni'); };
+
+  /* ---------------- navigazione ---------------- */
+  var pila = [];
+  var TITOLI = { login: 'Interventi esterni Gasparato', scelta: 'Interventi esterni Gasparato', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria', impostazioni: 'Impostazioni' };
+  function vai(v, sostituisci) {
+    if (!sostituisci && pila[pila.length - 1] !== v) { pila.push(v); history.pushState({ v: v }, ''); }
+    else if (sostituisci) pila[pila.length - 1] = v;
+    mostra(v);
+  }
+  function mostra(v) {
+    // senza attivazione valida si vede solo la schermata di attivazione (anche col tasto Indietro)
+    if ((!sess || !sess.chiave) && v !== 'login') { v = 'login'; pila = ['login']; }
+    if (v !== 'nuovo') salvaSubito();  // chi esce dal modulo trova subito l'intervento tra i non finiti
+    document.querySelectorAll('.vista').forEach(function (s) { s.classList.toggle('attiva', s.id === 'v-' + v); });
+    applicaSettore();
+    $('titolo').textContent = v === 'motore' ? ST(S()).Oggetto + ' ' + motoreAperto : v === 'rapporto' && rapportoAperto ? numLeg(rapportoAperto.Commessa)
+      : v === 'home' ? 'Interventi ' + ST(S()).nome : v === 'nuovo' ? 'Nuovo intervento ' + (S() === 'T' ? 'Trucks' : 'Penta') : TITOLI[v];
+    $('btnIndietro').hidden = v === 'home' || v === 'login' || (v === 'scelta' && pila.length < 2);
+    window.scrollTo(0, 0);
+    aggiornaVista();
+  }
+  function indietro() {
+    if (pila.length > 1) { pila.pop(); mostra(pila[pila.length - 1]); } else { pila = ['home']; mostra('home'); }
+  }
+  window.addEventListener('popstate', function () {
+    if (vistaAttuale() === 'nuovo' && form && (form.lavori || form.foto.length) && !confirm('Uscire? L\'intervento resta tra quelli non finiti nella pagina iniziale.')) { history.pushState({}, ''); return; }
+    indietro();
+  });
+  function vistaAttuale() { var a = document.querySelector('.vista.attiva'); return a ? a.id.slice(2) : ''; }
+  function aggiornaVista() {
+    var v = vistaAttuale();
+    riempiSuggerimenti();
+    if (v === 'home') disegnaHome();
+    if (v === 'storico') disegnaStorico();
+    if (v === 'motore') disegnaMotore();
+    if (v === 'promemoria') disegnaPromemoria();
+    if (v === 'impostazioni') disegnaImpostazioni();
+  }
+  // gli elenchi per i suggerimenti si ricalcolano solo quando arrivano dati nuovi, non a ogni lettera
+  var cacheSugg = {};
+  function riempiSuggerimenti() { cacheSugg = {}; }
+
+  /* ---------------- suggerimenti mentre si scrive (massimo 3, cercati sul telefono) ---------------- */
+  // chiave per riconoscere lo stesso cliente scritto in modo diverso: senza accenti, punteggiatura,
+  // maiuscole e forma societaria (Rossi SRL = rossi s.r.l. = Rossi Srl = Rossi)
+  function chiaveCliente(t) {
+    var x = String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\./g, '').replace(/[^A-Z0-9]+/g, ' ').trim();
+    x = x.replace(/\b([A-Z]) (?=[A-Z]\b)/g, '$1'); // "S R L" -> "SRL"
+    x = (' ' + x + ' ').replace(/ (SRLS|SRLU|SRL|SPA|SNC|SAS|SAPA|SS|SCARL|SCRL|SCPA|SC|COOP|ONLUS) /g, ' ');
+    return x.replace(/ /g, '') || normT(t);
+  }
+  // quante lettere bisogna cambiare per passare da a a b (si ferma presto se sono troppo diverse)
+  function distanza(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    var prec = [], i, j;
+    for (j = 0; j <= b.length; j++) prec[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      var cur = [i], minRiga = i;
+      for (j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prec[j] + 1, cur[j - 1] + 1, prec[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (cur[j] < minRiga) minRiga = cur[j];
+      }
+      if (minRiga > max) return max + 1;
+      prec = cur;
+    }
+    return prec[b.length];
+  }
+  function cerca(lista, testo, chiave) {
+    var q = chiave(testo);
+    if (!q) return [];
+    var inizio = [], dentro = [];
+    for (var i = 0; i < lista.length; i++) {
+      var k = lista[i]._k;
+      if (k === undefined) k = lista[i]._k = chiave(lista[i].v);
+      if (k.indexOf(q) === 0) inizio.push(lista[i]); else if (k.indexOf(q) > 0) dentro.push(lista[i]);
+      if (inizio.length >= 3) break;
+    }
+    return inizio.concat(dentro).slice(0, 3);
+  }
+  function suggerimenti(input, voci, chiave, scegli) {
+    var box = document.createElement('div');
+    box.className = 'sugg'; box.hidden = true;
+    var label = input.closest('label') || input;
+    label.parentNode.insertBefore(box, label.nextSibling);
+    var trovati = [];
+    function mostra() {
+      var testo = input.value;
+      trovati = testo.trim() ? cerca(voci(), testo, chiave) : [];
+      // se c'è una sola voce ed è già quella scritta, non serve suggerirla
+      if (trovati.length === 1 && chiave(trovati[0].v) === chiave(testo) && trovati[0].v === testo) trovati = [];
+      box.innerHTML = trovati.map(function (t, i) { return '<button type="button" data-i="' + i + '">' + esc(t.v) + (t.sub ? '<small>' + esc(t.sub) + '</small>' : '') + '</button>'; }).join('');
+      box.hidden = !trovati.length;
+    }
+    input.addEventListener('input', mostra);
+    input.addEventListener('focus', function () { if (input.value.trim()) mostra(); });
+    input.addEventListener('blur', function () { setTimeout(function () { box.hidden = true; }, 200); });
+    // mousedown: scelgo prima che il campo perda il fuoco
+    box.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    box.addEventListener('click', function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      var t = trovati[Number(b.dataset.i)];
+      box.hidden = true;
+      input.value = t.v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      box.hidden = true;
+      if (scegli) scegli(t);
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+  function inCache(nome, crea) {
+    var k = nome + S();
+    return cacheSugg[k] || (cacheSugg[k] = crea());
+  }
+  function vociMatricole() {
+    return inCache('mat', function () { return motoriTutti().map(function (m) { return { v: m.Matricola, sub: [m.TipoMotore, m.Cliente].filter(Boolean).join(' - ') }; }); });
+  }
+  function vociClienti() {
+    return inCache('cli', function () { return clientiTutti().map(function (x) { return { v: x.RagioneSociale, sub: x.Indirizzo || '', c: x, _k: chiaveCliente(x.RagioneSociale) }; }); });
+  }
+  function vociTipi() {
+    return inCache('tipi', function () {
+      var t = {}; motoriTutti().forEach(function (m) { if (m.TipoMotore) t[m.TipoMotore] = 1; });
+      return Object.keys(t).sort().map(function (x) { return { v: x }; });
+    });
+  }
+  suggerimenti($('nMatricola'), vociMatricole, function (t) { return normM(t); });
+  suggerimenti($('pMatricola'), vociMatricole, function (t) { return normM(t); });
+  suggerimenti($('nTipo'), vociTipi, normT);
+  suggerimenti($('nCliente'), vociClienti, chiaveCliente);
+
+  // "Forse intendevi...?": quando il cliente scritto non c'è ma ce n'è uno molto simile
+  function clientiSimili(nome) {
+    var k = chiaveCliente(nome), esatto = normT(nome);
+    if (!k) return [];
+    var lista = vociClienti();
+    if (lista.some(function (x) { return normT(x.v) === esatto; })) return [];
+    var max = k.length <= 5 ? 1 : 2, out = [];
+    lista.forEach(function (x) {
+      var d = distanza(k, x._k, max);
+      if (d <= max) out.push({ c: x.c, d: d });
+    });
+    return out.sort(function (a, b) { return a.d - b.d; }).slice(0, 3).map(function (x) { return x.c; });
+  }
+  var clientiConfermati = {};
+  function controllaSimili() {
+    var box = $('nSimili');
+    if (!form || !form.cliente || clientiConfermati[normT(form.cliente)]) { box.hidden = true; return; }
+    // già mostrato per questo nome: non lo ridisegno (altrimenti il tocco su un bottone si perde)
+    if (!box.hidden && box.dataset.per === form.cliente) return;
+    var sim = clientiSimili(form.cliente);
+    if (!sim.length) { box.hidden = true; return; }
+    box.dataset.per = form.cliente;
+    box.innerHTML = '<b>Forse intendevi un cliente già presente?</b><div class="azioni">' +
+      sim.map(function (c, i) { return '<button type="button" data-sim="' + i + '">Usa: ' + esc(c.RagioneSociale) + (c.Indirizzo ? ' – ' + esc(c.Indirizzo) : '') + '</button>'; }).join('') +
+      '<button type="button" data-sim="nuovo">No, "' + esc(form.cliente) + '" è un cliente nuovo</button></div>';
+    box.hidden = false;
+    box.onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      if (b.dataset.sim === 'nuovo') clientiConfermati[normT(form.cliente)] = 1;
+      else { var c = sim[Number(b.dataset.sim)]; form.cliente = c.RagioneSociale; if (c.Indirizzo) form.indirizzoCliente = c.Indirizzo; mostraForm(); salvaBozza(); }
+      box.hidden = true;
+    };
+  }
+
+  /* ---------------- sicurezza: attivazione, PIN, blocco ---------------- */
+  // il link di attivazione porta codice e server dopo il simbolo # (non arriva a nessun server)
+  (function () {
+    var m = location.hash.match(/^#attiva=([A-Z0-9-]+)\.([A-Za-z0-9_=-]+)$/i);
+    if (!m) return;
+    $('lCodice').value = m[1].toUpperCase();
+    try { $('lServer').value = atob(m[2].replace(/-/g, '+').replace(/_/g, '/')); } catch (e) { /* lo scrive a mano */ }
+    history.replaceState(null, '', location.pathname);
+  })();
+  if (!$('lServer').value) $('lServer').value = CFG.SERVER_URL || '';
+
+  // suggerisce il nome del dispositivo dal modello (Chrome su Android lo dice solo se richiesto)
+  function tipoDispositivo() {
+    var ua = navigator.userAgent;
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/Android/.test(ua)) return /Mobile/.test(ua) ? 'Telefono Android' : 'Tablet Android';
+    if (/Windows/.test(ua)) return 'Computer Windows';
+    if (/Macintosh/.test(ua)) return 'Mac';
+    return 'Computer';
+  }
+  function nomeModello(m) {
+    m = String(m || '').trim();
+    var s = { 'SM-S': 'Samsung Galaxy S', 'SM-G': 'Samsung Galaxy', 'SM-A': 'Samsung Galaxy A', 'SM-M': 'Samsung Galaxy M',
+      'SM-F': 'Samsung Galaxy Z', 'SM-N': 'Samsung Galaxy Note', 'SM-X': 'Samsung Galaxy Tab', 'SM-T': 'Samsung Galaxy Tab', 'SM-P': 'Samsung Galaxy Tab' };
+    var p = m.slice(0, 4).toUpperCase();
+    return s[p] ? s[p] + ' (' + m + ')' : m;
+  }
+  (function suggerisciNome() {
+    var base = tipoDispositivo();
+    $('lNomeDisp').value = base;
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues && /Android/.test(navigator.userAgent)) {
+      navigator.userAgentData.getHighEntropyValues(['model']).then(function (v) {
+        var mod = nomeModello(v.model);
+        if (mod && $('lNomeDisp').value === base) $('lNomeDisp').value = (/Tablet/.test(base) ? 'Tablet ' : 'Telefono ') + mod;
+      }).catch(function () {});
+    }
+  })();
+  $('lAvanzate').open = !$('lServer').value;
+
+  function buf2b64(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))); }
+  function hashPinLocale(pin, saleB64) {
+    var sale = Uint8Array.from(atob(saleB64), function (c) { return c.charCodeAt(0); });
+    return crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']).then(function (k) {
+      return crypto.subtle.deriveBits({ name: 'PBKDF2', salt: sale, iterations: 210000, hash: 'SHA-256' }, k, 256);
+    }).then(buf2b64);
+  }
+
+  $('btnLogin').onclick = function () {
+    var codice = $('lCodice').value.trim().toUpperCase(), pin = $('lPin').value.trim(), server = $('lServer').value.trim();
+    $('lErrore').textContent = '';
+    if (!codice || !pin) { $('lErrore').textContent = 'Inserisci codice di attivazione e PIN'; return; }
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(server) && !/^http:\/\/localhost[:\/]/.test(server)) { $('lErrore').textContent = "Indirizzo del server mancante o non valido"; return; }
+    if (!crypto.subtle) { $('lErrore').textContent = 'Apri l\'app dall\'indirizzo https'; return; }
+    sess = { server: server };
+    $('btnLogin').disabled = true; $('btnLogin').textContent = 'Attivo...';
+    var nomeDisp = ($('lNomeDisp').value.trim() || tipoDispositivo()).replace(/[<>]/g, '').slice(0, 50);
+    var sale = buf2b64(crypto.getRandomValues(new Uint8Array(16)));
+    api('attiva', { codice: codice, pin: pin, nomeDispositivo: nomeDisp }, 60).then(function (r) {
+      if (!r.ok) throw new Error(r.errore);
+      return hashPinLocale(pin, sale).then(function (h) {
+        sess = { server: server, dispositivo: r.dispositivo, chiave: r.chiave, sigla: r.tecnico.sigla, nome: r.tecnico.nome, pinSale: sale, pinHash: h };
+        localStorage.setItem('vp_sess', JSON.stringify(sess));
+        localStorage.removeItem('vp_errpin');
+        ultimoNumeroServer = r.ultimoNumero || 0;
+        $('lCodice').value = ''; $('lPin').value = '';
+        segnaAttivita();
+        return ripristinaTenuti(sess.sigla).then(caricaLocale).then(function () {
+          avviaSezione();
+          sincronizza(true);
+        });
+      });
+    }).catch(function (e) {
+      sess = null;
+      $('lErrore').textContent = e.name === 'AbortError' || e instanceof TypeError ? 'Server non raggiungibile: per l\'attivazione serve la connessione' : e.message;
+    }).finally(function () { $('btnLogin').disabled = false; $('btnLogin').textContent = 'Attiva'; });
+  };
+
+  // blocco dopo inattività: il PIN si controlla sul telefono, funziona anche senza campo
+  var MAX_ERR_PIN = 10;
+  var bloccata = false;
+  function segnaAttivita() { if (!bloccata) localStorage.setItem('vp_attivita', String(Date.now())); }
+  function controllaBlocco() {
+    if (!sess || !sess.pinHash || bloccata) return;
+    var ultima = Number(localStorage.getItem('vp_attivita') || 0);
+    // i minuti si decidono nel Foglio (Impostazioni > MinutiPin); senza dati vale config.js
+    var minuti = Number(dati && dati.minutiPin) || CFG.MINUTI_BLOCCO || 20;
+    if (Date.now() - ultima > minuti * 60000) blocca();
+  }
+  function blocca() {
+    bloccata = true;
+    if ($('dlgFirma').open) $('dlgFirma').close();
+    $('blocco').hidden = false; $('bPin').value = ''; $('bErrore').textContent = '';
+    var n = Number(localStorage.getItem('vp_errpin') || 0), bio = bioAttivo();
+    $('bTesto').textContent = 'Ciao ' + (sess.nome || '') + ', ' + (bio ? 'sblocca con ' + nomeBio() + ' oppure scrivi il tuo PIN' : 'inserisci il tuo PIN') +
+      (n ? ' (tentativi PIN rimasti: ' + (MAX_ERR_PIN - n) + ')' : '');
+    $('btnSbloccaBio').hidden = !bio; $('btnSbloccaBio').textContent = 'Sblocca con ' + nomeBio();
+    $('btnSblocca').classList.toggle('primario', !bio);
+    // con l'impronta attiva non apro la tastiera: si tocca il tasto grande
+    if (!bio) setTimeout(function () { $('bPin').focus(); }, 100);
+  }
+  function sbloccaOk() {
+    localStorage.removeItem('vp_errpin');
+    bloccata = false; $('blocco').hidden = true; segnaAttivita();
+  }
+  function sblocca() {
+    var pin = $('bPin').value.trim();
+    if (!pin) return;
+    $('btnSblocca').disabled = true;
+    hashPinLocale(pin, sess.pinSale).then(function (h) {
+      if (h === sess.pinHash) { sbloccaOk(); return; }
+      var n = Number(localStorage.getItem('vp_errpin') || 0) + 1;
+      localStorage.setItem('vp_errpin', String(n));
+      if (n >= MAX_ERR_PIN) { cancellaTutto('Troppi PIN sbagliati: per sicurezza i dati sono stati cancellati da questo dispositivo. Chiedi un nuovo codice all\'ufficio.', CONSERVA_DOPO_PIN); return; }
+      $('bPin').value = '';
+      $('bErrore').textContent = 'PIN sbagliato. Tentativi rimasti: ' + (MAX_ERR_PIN - n) + (MAX_ERR_PIN - n <= 3 ? ' (poi i dati vengono cancellati)' : '');
+    }).finally(function () { $('btnSblocca').disabled = false; });
+  }
+  $('btnSblocca').onclick = sblocca;
+  // l'impronta si chiede subito dentro il tocco (l'iPhone lo pretende); se non va resta il PIN
+  $('btnSbloccaBio').onclick = function () {
+    var btn = this; btn.disabled = true; $('bErrore').textContent = '';
+    verificaBio().then(function () { if (bloccata && sess) sbloccaOk(); }).catch(function (e) {
+      $('bErrore').textContent = (e && e.name === 'NotAllowedError' ? 'Annullato o non riconosciuto' : 'Sblocco con ' + nomeBio() + ' non riuscito') + ': riprova oppure scrivi il PIN';
+    }).finally(function () { btn.disabled = false; });
+  };
+  $('bPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') sblocca(); });
+  ['pointerdown', 'keydown', 'input'].forEach(function (ev) { document.addEventListener(ev, segnaAttivita, true); });
+  setInterval(controllaBlocco, 20000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) controllaBlocco(); });
+
+  // Il lavoro non ancora inviato (rapporti firmati, promemoria, interventi non finiti) non si butta:
+  // se il dispositivo viene bloccato resta qui, nascosto e non leggibile dall'app, e riparte da solo
+  // quando il dispositivo viene riattivato per lo stesso tecnico (serve un nuovo codice dell'ufficio + il PIN).
+  var CONSERVA_DOPO_PIN = true;  // anche dopo troppi PIN sbagliati
+  function conservaNonInviati(chi) {
+    if (!chi || !chi.sigla) return Promise.resolve(0);
+    return Promise.all([idb.all('coda'), idb.all('rapporti'), bozzeLocali(), idb.get('kv', 'tenuti')]).then(function (r) {
+      var cd = r[0].map(function (c) { var x = Object.assign({}, c); delete x.id; return x; });
+      var bz = r[2];
+      if (!cd.length && !bz.length) return 0;
+      var t = r[3] || {};
+      var p = t[chi.sigla] || { coda: [], rapporti: [], bozze: [] };
+      p.nome = chi.nome || chi.sigla; p.quando = new Date().toISOString();
+      p.coda = p.coda.concat(cd);
+      p.rapporti = p.rapporti.concat(r[1].filter(function (x) { return !x.inviato; }));
+      p.bozze = p.bozze.concat(bz);
+      t[chi.sigla] = p;
+      return idb.put('kv', t, 'tenuti').then(function () {
+        return cd.filter(function (c) { return c.tipo !== 'annullaBozza'; }).length + bz.length;
+      });
+    }).catch(function () { return 0; });
+  }
+  function ripristinaTenuti(sigla) {
+    return idb.get('kv', 'tenuti').then(function (t) {
+      if (!t) return;
+      var p = t[sigla];
+      var altri = Object.keys(t).filter(function (k) { return k !== sigla; }).map(function (k) { return t[k].nome || k; });
+      var fatto = Promise.resolve();
+      if (p) {
+        fatto = p.coda.reduce(function (pr, c) { return pr.then(function () { return idb.put('coda', c); }); }, Promise.resolve())
+          .then(function () { return Promise.all(p.rapporti.map(function (x) { return idb.put('rapporti', x); })); })
+          .then(function () { return Promise.all(p.bozze.map(function (b) { return idb.put('kv', b, chiaveBozza(b.id)); })); })
+          .then(function () { delete t[sigla]; return Object.keys(t).length ? idb.put('kv', t, 'tenuti') : idb.del('kv', 'tenuti'); });
+      }
+      return fatto.then(function () {
+        if (p) alert('Su questo dispositivo c\'era del lavoro non ancora inviato (' + (p.coda.length + p.bozze.length) + ' elementi): è stato ripreso e ora viene inviato.');
+        if (altri.length) alert('Su questo dispositivo ci sono dati non ancora inviati di ' + altri.join(', ') + '. Restano salvati e nascosti: partono solo quando il dispositivo viene riattivato per ' + (altri.length === 1 ? 'questo tecnico' : 'questi tecnici') + '.');
+      });
+    }).catch(function () {});
+  }
+  // cancella dati, chiave e coda dal dispositivo (con conserva: il lavoro non inviato resta da parte)
+  function cancellaTutto(messaggio, conserva) {
+    var chi = sess;
+    sess = null; bloccata = false;
+    var prima = conserva && chi ? Promise.resolve(salvaSubito()).catch(function () {}).then(function () { return conservaNonInviati(chi); }) : Promise.resolve(0);
+    return prima.then(function (n) {
+      var bio = null; try { bio = JSON.parse(localStorage.getItem('vp_bio') || 'null'); } catch (e) { /* niente */ }
+      ['vp_sess', 'vp_errpin', 'vp_attivita', 'vp_bio'].forEach(function (k) { localStorage.removeItem(k); });
+      Object.keys(localStorage).forEach(function (k) { if (k.indexOf('vp_num_') === 0 || k.indexOf('vp_firma_chiesta_') === 0) localStorage.removeItem(k); });
+      dimenticaChiaveBio(bio); firmaSalvata = null; bioPronto = 0;
+      dati = { clienti: [], motori: [], interventi: [], promemoria: [] }; archivio = archivioVuoto(); rapportiLocali = []; rapportiTutti = []; coda = []; form = null;
+      localStorage.removeItem('vp_pref'); settore = '';
+      // il lavoro tenuto da parte ("tenuti") non si cancella mai da qui
+      return idb.get('kv', 'tenuti').catch(function () { return null; }).then(function (tenuti) {
+        return Promise.all(['kv', 'coda', 'rapporti'].map(function (st) { return tx(st, 'readwrite', function (s) { return s.clear(); }); }))
+          .then(function () { if (tenuti) return idb.put('kv', tenuti, 'tenuti'); });
+      }).catch(function () {}).then(function () {
+        $('blocco').hidden = true; pila = ['login']; mostra('login'); aggiornaStato();
+        if (messaggio) $('lErrore').textContent = messaggio + (n ? ' ' + (n === 1 ? 'Un elemento non ancora inviato resta salvato' : n + ' elementi non ancora inviati restano salvati') +
+          ' qui: partono da soli quando il dispositivo viene riattivato per ' + (chi.nome || chi.sigla) + '.' : '');
+      });
+    });
+  }
+  $('btnEsci').onclick = function () {
+    if (coda.length) { alert('Ci sono ' + coda.length + ' elementi non ancora inviati. Collegati a internet prima di disattivare.'); return; }
+    if (!confirm('Disattivare questo dispositivo? I dati vengono cancellati da qui e servirà un nuovo codice di attivazione.')) return;
+    var btn = this; btn.textContent = 'Disattivo...';
+    // prima lo segno disattivato nel Foglio (Attivo = NO), poi cancello tutto dal dispositivo
+    api('disattiva', {}, 20).then(function (r) { return r && r.ok; }).catch(function () { return false; }).then(function (ok) {
+      btn.textContent = 'Disattiva questo telefono';
+      return cancellaTutto(ok ? 'Dispositivo disattivato.' : 'Dispositivo disattivato qui. Senza connessione il Foglio non è stato aggiornato: avvisa l\'ufficio di mettere NO nella scheda Dispositivi.');
+    });
+  };
+
+  /* ---------------- home ---------------- */
+  function disegnaHome() {
+    if (!sess) return;
+    $('hNome').textContent = sess.nome || sess.sigla;
+    $('hVersione').textContent = 'versione ' + VERSIONE + (dati.aggiornato ? ' · dati del ' + new Date(dati.aggiornato).toLocaleString('it-IT') : '');
+    var n = coda.length;
+    var rifiutati = coda.filter(function (c) { return c.errore; });
+    $('hCoda').hidden = !n;
+    $('hCoda').innerHTML = esc(n + (n === 1 ? ' elemento salvato sul telefono, verrà inviato' : ' elementi salvati sul telefono, verranno inviati') + ' appena c\'è connessione.') +
+      (rifiutati.length ? '<br><b>Attenzione:</b> ' + esc(rifiutati.length === 1 ? '1 non è stato accettato da Google' : rifiutati.length + ' non sono stati accettati da Google') + ' (' +
+        rifiutati.map(function (c) { return esc((c.dati && c.dati.commessa ? numLeg(c.dati.commessa) + ': ' : '') + c.errore); }).join('; ') + '). Restano salvati qui: avvisa l\'ufficio.' : '');
+    var prom = promemoriaTutti().filter(function (p) { return p._stato !== 'ok'; });
+    $('hNumProm').hidden = !prom.length; $('hNumProm').textContent = prom.length;
+    $('hScadenze').innerHTML = prom.length ? prom.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria in scadenza</p>';
+    disegnaBozze();
+    var ult = interventiTutti().slice(0, 5);
+    $('hUltimi').innerHTML = ult.length ? ult.map(htmlIntervento).join('') : '<p class="vuoto">Ancora nessun intervento</p>';
+  }
+
+  function disegnaBozze() {
+    var sez = S();
+    bozzeLocali().then(function (loc) {
+      var qui = {};
+      var righe = loc.filter(function (b) { return (b.settore || 'P') === sez; }).map(function (b) {
+        qui[b.id] = 1;
+        return { ID: b.id, Matricola: b.matricola, Cliente: b.cliente, Riassunto: String(b.lavori || '').replace(/\s+/g, ' ').slice(0, 100),
+          NumFoto: (b.foto || []).length, Aggiornato: b.agg || '', dove: 'su questo dispositivo' };
+      });
+      (archivio.bozze || []).forEach(function (b) {
+        if (b.Stato !== 'APERTA' || (b.Settore || 'P') !== sez || qui[b.ID]) return;
+        var altrui = b.Tecnico && b.Tecnico !== sess.sigla;
+        righe.push(Object.assign({}, b, { altrui: altrui, dove: altrui ? 'di ' + b.Tecnico + ' (solo lettura)' : 'iniziato su un altro dispositivo' }));
+      });
+      righe.sort(function (a, b) { return String(b.Aggiornato).localeCompare(String(a.Aggiornato)); });
+      $('hBozze').hidden = !righe.length;
+      $('hBozzeLista').innerHTML = righe.map(function (b) {
+        var quando = b.Aggiornato ? new Date(b.Aggiornato).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+        return '<button class="voce bozza" ' + (b.altrui ? 'data-bozza-altrui' : 'data-bozza') + '="' + esc(b.ID) + '"><b>' + esc(b.Matricola || 'Senza ' + ST(sez).chiave.toLowerCase()) + '</b>' + (b.Cliente ? ' · ' + esc(b.Cliente) : '') +
+          '<div class="sub">' + esc(b.dove) + (quando ? ' · modificato il ' + esc(quando) : '') + (Number(b.NumFoto) ? ' · ' + esc(b.NumFoto) + ' foto' : '') + '</div>' +
+          (b.Riassunto ? '<div class="testo">' + esc(b.Riassunto) + '</div>' : '') + '</button>';
+      }).join('');
+    });
+  }
+
+  function htmlIntervento(i) {
+    var stato = annullato(i) ? '<span class="etichetta annullato">ANNULLATO</span>' : i._locale && !i._inviato ? '<span class="etichetta">da inviare</span>' : '';
+    return '<button class="voce' + (annullato(i) ? ' annullato' : '') + '" data-commessa="' + esc(i.Commessa) + '"><b>' + esc(numLeg(i.Commessa)) + '</b> · ' + esc(dataIt(i.Data)) + stato +
+      '<div class="sub">' + esc(i.Matricola) + ' ' + esc(i.TipoMotore || '') + ' · ' + esc(i.Cliente || '') + (i.OreMotore ? ' · ' + esc(i.OreMotore) + ' ' + ST(S()).unita : '') + '</div>' +
+      '<div class="testo">' + esc(String(i.LavoriEseguiti || '').slice(0, 160)) + (String(i.LavoriEseguiti || '').length > 160 ? '...' : '') + '</div></button>';
+  }
+  function htmlPromemoria(p) {
+    return '<div class="voce ' + p._stato + '"><b>' + esc(p.Testo) + '</b>' + (p._locale ? '<span class="etichetta">da inviare</span>' : '') +
+      '<div class="sub">' + (p.Matricola ? esc(p.Matricola) + (p._motore && p._motore.Cliente ? ' · ' + esc(p._motore.Cliente) : '') + ' · ' : 'Generale · ') + esc(p._motivi || 'senza scadenza') + '</div>' +
+      '<div class="azioni">' + (p.Matricola ? '<button data-motore="' + esc(p.Matricola) + '">Apri ' + ST(S()).oggetto + '</button>' : '') +
+      '<button data-chiudi-prom="' + esc(p.ID) + '">Fatto</button></div></div>';
+  }
+
+  document.addEventListener('click', function (e) {
+    var t = e.target.closest('[data-vai],[data-commessa],[data-motore],[data-chiudi-prom],[data-cliente],[data-tab],[data-bozza],[data-bozza-altrui]');
+    if (!t) return;
+    if (t.tagName === 'A') e.preventDefault();
+    if (t.dataset.vai) { if (t.dataset.vai === 'nuovo') apriNuovo(); else if (t.dataset.vai === 'home') { pila = ['home']; mostra('home'); } else vai(t.dataset.vai); }
+    else if (t.dataset.commessa) apriRapporto(t.dataset.commessa);
+    else if (t.dataset.motore) { motoreAperto = t.dataset.motore; vai('motore'); }
+    else if (t.dataset.chiudiProm) chiudiPromemoria(t.dataset.chiudiProm);
+    else if (t.dataset.cliente) { $('sCerca').value = t.dataset.cliente; tabStorico = 'motori'; disegnaStorico(); }
+    else if (t.dataset.tab) { tabStorico = t.dataset.tab; disegnaStorico(); }
+    else if (t.dataset.bozza) apriBozzaServer(t.dataset.bozza);
+    else if (t.dataset.bozzaAltrui) apriBozzaAltrui(t.dataset.bozzaAltrui);
+  });
+
+  /* ---------------- nuovo intervento ---------------- */
+  // numeri tenuti da parte dal server per questo dispositivo (validi anche senza internet)
+  function numeroPrenotato() {
+    var anno = String(new Date().getFullYear());
+    var pref = anno + '-' + ST(S()).pref + sess.sigla + '-';
+    var usati = {};
+    interventiTutti().forEach(function (i) { usati[i.Commessa] = 1; });
+    rapportiTutti.forEach(function (r) { usati[r.commessa] = 1; if (r.numeroPrima) usati[r.numeroPrima] = 1; });
+    coda.forEach(function (c) { if (c.tipo === 'salvaIntervento') usati[c.dati.commessa] = 1; });
+    return (((archivio.numeri || {})[S()]) || []).filter(function (n) { return String(n).indexOf(pref) === 0 && !usati[n]; }).sort()[0] || '';
+  }
+  function prossimoNumero() {
+    var p = numeroPrenotato();
+    if (p) return p;
+    var anno = String(new Date().getFullYear());
+    var pref = anno + '-' + ST(S()).pref + sess.sigla + '-';
+    var max = Math.max(Number(localStorage.getItem('vp_num_' + pref)) || 0, ultimoNumeroServer || 0);
+    interventiTutti().forEach(function (i) { if (String(i.Commessa).indexOf(pref) === 0) max = Math.max(max, Number(i.Commessa.slice(pref.length)) || 0); });
+    return pref + String(max + 1).padStart(4, '0');
+  }
+  function formVuoto() {
+    return { data: oggi(), matricola: '', tipoMotore: '', oreMotore: '', cliente: '', indirizzoCliente: '', lavori: '', noteInterne: '',
+      foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: firmaSalvata ? firmaSalvata.img : '', firmaCliente: '', firmatario: '', id: nuovoId(), settore: S() };
+  }
+  // ogni "Nuovo intervento" parte vuoto: quelli lasciati a metà restano tra gli "Interventi non finiti"
+  function salvaSubito() {
+    if (!bozzaTimer || !form) return;
+    clearTimeout(bozzaTimer); bozzaTimer = null;
+    var f = form; return idb.put('kv', f, chiaveBozza(f.id)).then(pianificaCaricamento);
+  }
+  function apriNuovo(matricola) {
+    salvaSubito();
+    form = formVuoto();
+    if (matricola) applicaMotore(matricola, true);
+    vai('nuovo');
+    mostraForm();
+    rilevaPosizione(true);
+  }
+  function apriBozzaLocale(b) {
+    salvaSubito();
+    form = b; if (!form.settore) form.settore = S();
+    vai('nuovo'); mostraForm();
+    toast('Intervento ripreso: continua da qui');
+  }
+  function mostraForm() {
+    $('nSimili').hidden = true;
+    $('nCommessa').value = form.revisione ? numLeg(form.revisione) : prossimoNumero();
+    $('nRevisione').hidden = !form.revisione;
+    // senza numeri tenuti da parte (finiti senza internet) il numero è provvisorio: lo dico prima di dare il PDF al cliente
+    $('nProvvisorio').hidden = !!form.revisione || !!numeroPrenotato();
+    if (form.revisione) $('nRevisione').innerHTML = '<b>Stai rifacendo il rapporto annullato ' + esc(numLeg(form.sostituisce)) + '.</b> ' +
+      'Controlla e correggi i dati, poi fai firmare di nuovo' + (form.foto.length ? '.' : ' e rimetti le foto (quelle vecchie restano su Drive).');
+    $('nData').value = form.data; $('nMatricola').value = form.matricola; $('nTipo').value = form.tipoMotore;
+    $('nOre').value = form.oreMotore; $('nCliente').value = form.cliente; $('nIndirizzo').value = form.indirizzoCliente;
+    $('nLavori').value = form.lavori; $('nNote').value = form.noteInterne; $('nLuogo').value = form.luogo;
+    $('nFirmatario').value = form.firmatario; $('nFotoPdf').checked = form.fotoNelPdf !== false;
+    $('nErrore').textContent = '';
+    disegnaFoto(); disegnaPosizione(); disegnaFirme(); infoMotore(); controllaOre();
+  }
+  var bozzaTimer;
+  // ogni intervento non finito sta sul dispositivo con la sua chiave: bozza:<id>
+  function chiaveBozza(id) { return 'bozza:' + id; }
+  function salvaBozza() {
+    clearTimeout(bozzaTimer);
+    if (!form) return;
+    form.agg = new Date().toISOString(); if (!form.id) form.id = nuovoId(); if (!form.settore) form.settore = S();
+    var f = form;
+    bozzaTimer = setTimeout(function () { bozzaTimer = null; idb.put('kv', f, chiaveBozza(f.id)).then(pianificaCaricamento); }, 600);
+  }
+  // elenco delle bozze sul dispositivo (le vecchie "bozza" e "bozzaT" della versione 1.4 diventano bozza:<id>)
+  function bozzeLocali() {
+    return idb.chiavi('kv').then(function (ch) {
+      var vecchie = ch.filter(function (k) { return k === 'bozza' || k === 'bozzaT'; });
+      return Promise.all(vecchie.map(function (k) {
+        return idb.get('kv', k).then(function (b) {
+          var via = idb.del('kv', k);
+          if (!bozzaUtile(b)) return via;
+          if (!b.id) b.id = nuovoId();
+          if (!b.settore) b.settore = k === 'bozzaT' ? 'T' : 'P';
+          return via.then(function () { return idb.put('kv', b, chiaveBozza(b.id)); });
+        });
+      })).then(function () { return vecchie.length ? idb.chiavi('kv') : ch; });
+    }).then(function (ch) {
+      return Promise.all(ch.filter(function (k) { return String(k).indexOf('bozza:') === 0; }).map(function (k) { return idb.get('kv', k); }));
+    }).then(function (l) { return l.filter(bozzaUtile); });
+  }
+
+  /* ---------------- bozze su Google: iniziare sul telefono e finire sul PC ---------------- */
+  // la bozza resta sempre anche sul dispositivo; quando c'è campo ne mando una copia a Google
+  // (solo per lo stesso tecnico). Le foto si rimandano solo se sono cambiate.
+  function nuovoId() {
+    return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(12)), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+  }
+  function bozzaUtile(b) { return !!(b && (b.matricola || b.lavori || (b.foto && b.foto.length))); }
+  function firmaFoto(b) { return (b.foto || []).length + ':' + (b.foto || []).map(function (f) { return String(f.d || '').length; }).join(','); }
+  var caricaTimer, caricoInCorso = null;
+  function pianificaCaricamento() { clearTimeout(caricaTimer); caricaTimer = setTimeout(caricaBozze, 15000); }
+  function caricaBozze() {
+    if (!sess || !navigator.onLine) return Promise.resolve();
+    if (caricoInCorso) return caricoInCorso;
+    clearTimeout(caricaTimer);
+    caricoInCorso = bozzeLocali().then(function (l) {
+      return l.reduce(function (p, b) { return p.then(function () { return caricaBozza(chiaveBozza(b.id), false); }); }, Promise.resolve());
+    })
+      .catch(function () { /* senza campo riprovo alla prossima sincronizzazione */ })
+      .then(function () { caricoInCorso = null; });
+    return caricoInCorso;
+  }
+  function metaBozza(b, agg, sig, serverAgg) { b.caricataAgg = agg; b.fotoSig = sig; b.serverAgg = serverAgg; }
+  function caricaBozza(k, conFoto) {
+    return idb.get('kv', k).then(function (b) {
+      if (!bozzaUtile(b) || !b.id || !b.agg || b.caricataAgg === b.agg) return;
+      var sig = firmaFoto(b), invariate = !conFoto && b.fotoSig === sig;
+      var d = Object.assign({}, b);
+      delete d.caricataAgg; delete d.fotoSig; delete d.serverAgg;
+      if (invariate) d.foto = [];
+      return api('salvaBozza', { bozza: { id: b.id, settore: b.settore === 'T' ? 'T' : 'P', dati: d, fotoInvariate: invariate } }, invariate ? 40 : 180).then(function (r) {
+        if (r && r.servonoFoto) return caricaBozza(k, true);
+        if (r && r.chiusa) return scartaBozzaLocale(k, b.id, 'Questo intervento è già stato salvato o annullato su un altro dispositivo');
+        if (!r || !r.ok) return;
+        if (form && form.id === b.id) metaBozza(form, b.agg, sig, r.aggiornato);
+        return idb.get('kv', k).then(function (cur) {
+          if (!cur || cur.id !== b.id) return;
+          metaBozza(cur, b.agg, sig, r.aggiornato);
+          return idb.put('kv', cur, k);
+        });
+      });
+    });
+  }
+  function scartaBozzaLocale(k, id, msg) {
+    return idb.get('kv', k).then(function (cur) {
+      if (!cur || cur.id !== id) return;
+      if (form && form.id === id) { form = null; if (vistaAttuale() === 'nuovo') { pila = ['home']; mostra('home'); } }
+      return idb.del('kv', k).then(function () { if (msg) toast(msg, 5000); });
+    });
+  }
+  // dopo la sincronizzazione: tolgo le bozze già finite altrove e prendo quelle cambiate su un altro dispositivo
+  function controllaBozze() {
+    var server = {};
+    (archivio.bozze || []).forEach(function (x) { server[x.ID] = x; });
+    return bozzeLocali().then(function (l) {
+      return l.reduce(function (p, b) {
+        return p.then(function () {
+          var s = server[b.id], k = chiaveBozza(b.id);
+          if (!s) return;
+          if (s.Stato !== 'APERTA') return scartaBozzaLocale(k, b.id, 'Un intervento non finito è stato salvato o annullato su un altro dispositivo');
+          var senzaModificheLocali = !b.agg || b.caricataAgg === b.agg;
+          if (s.Aggiornato > (b.serverAgg || '') && senzaModificheLocali) return scaricaBozza(k, b.id, true, s.Settore);
+        });
+      }, Promise.resolve());
+    }).catch(function () {});
+  }
+  function scaricaBozza(k, id, soloSeAperta, settoreServer) {
+    return api('leggiBozza', { id: id }, 120).then(function (r) {
+      if (!r.ok) { if (r.chiusa) return scartaBozzaLocale(k, id, ''); throw new Error(r.errore || 'Bozza non disponibile'); }
+      var n = r.bozza; n.id = id; if (!n.agg) n.agg = r.aggiornato; if (!n.settore) n.settore = settoreServer === 'T' ? 'T' : (settoreServer || S());
+      metaBozza(n, n.agg, firmaFoto(n), r.aggiornato);
+      if (soloSeAperta && form && form.id === id && vistaAttuale() === 'nuovo') { form = n; mostraForm(); toast('Bozza aggiornata con le modifiche fatte sull\'altro dispositivo'); }
+      else if (form && form.id === id) form = n;
+      return idb.put('kv', n, k).then(function () { return n; });
+    });
+  }
+  function apriBozzaServer(id) {
+    idb.get('kv', chiaveBozza(id)).then(function (loc) {
+      if (bozzaUtile(loc)) return apriBozzaLocale(loc);
+      if (!navigator.onLine) { toast('Per aprire un intervento iniziato su un altro dispositivo serve la connessione'); return; }
+      toast('Apro l\'intervento...', 8000);
+      var srv = (archivio.bozze || []).filter(function (b) { return b.ID === id; })[0];
+      return scaricaBozza(chiaveBozza(id), id, false, srv && srv.Settore).then(function (n) {
+        if (!n) { toast('Questo intervento è già stato salvato o annullato'); return sincronizza(false); }
+        apriBozzaLocale(n);
+      });
+    }).catch(function (e) { toast(e.name === 'AbortError' ? 'Connessione troppo lenta, riprova' : e.message, 5000); });
+  }
+
+  // intervento non finito di un altro tecnico: lo vede chi è supervisore, solo in lettura
+  function apriBozzaAltrui(id) {
+    if (!navigator.onLine) { toast('Per vedere gli interventi degli altri tecnici serve la connessione'); return; }
+    var srv = (archivio.bozze || []).filter(function (b) { return b.ID === id; })[0] || {};
+    toast('Apro l\'intervento...', 8000);
+    api('leggiBozza', { id: id }, 90).then(function (r) {
+      if (!r.ok) { toast(r.chiusa ? 'Questo intervento è già stato salvato o annullato' : (r.errore || 'Intervento non trovato'), 5000); return sincronizza(false); }
+      $('toast').hidden = true;
+      var b = r.bozza, st = ST(S()), foto = b.foto || [];
+      rapportoAperto = null; rapportoLocale = null;
+      vai('rapporto');
+      $('rStato').classList.remove('annullato'); $('btnAnnullaRifai').hidden = true; $('rAnnullaInfo').hidden = true;
+      $('titolo').textContent = 'Non finito';
+      $('rTitolo').textContent = 'Intervento non finito di ' + (srv.Tecnico || '');
+      $('rStato').textContent = 'Non ancora salvato: lo può completare solo il tecnico che l\'ha iniziato. Ultima modifica: ' +
+        (r.aggiornato ? new Date(r.aggiornato).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '-') + '.';
+      $('rDettaglio').innerHTML = '<dl>' +
+        '<dt>Data</dt><dd>' + esc(dataIt(b.data)) + '</dd>' +
+        '<dt>Tecnico</dt><dd>' + esc(srv.Tecnico || '') + '</dd>' +
+        '<dt>' + st.chiave + '</dt><dd>' + esc(b.matricola) + '</dd>' +
+        '<dt>' + st.tipo + '</dt><dd>' + esc(b.tipoMotore) + '</dd>' +
+        '<dt>' + st.mis + '</dt><dd>' + esc(b.oreMotore) + '</dd>' +
+        '<dt>Cliente</dt><dd>' + esc(b.cliente) + '<br>' + esc(b.indirizzoCliente) + '</dd>' +
+        '<dt>Luogo</dt><dd>' + esc(b.luogo) + '</dd>' +
+        '<dt>Lavori</dt><dd>' + esc(b.lavori) + '</dd>' +
+        (b.noteInterne ? '<dt>Note interne</dt><dd class="nota-interna">' + esc(b.noteInterne) + '</dd>' : '') +
+        '<dt>Firme</dt><dd>Tecnico: ' + (b.firmaTecnico ? 'sì' : 'no') + ' · Cliente: ' + (b.firmaCliente ? 'sì' : 'no') + '</dd>' +
+        '<dt>Foto</dt><dd>' + foto.length + '</dd>' +
+        '</dl>' +
+        '<div class="griglia-foto">' + foto.map(function (f) {
+          var d = String(f && f.d || f || '');
+          return /^data:image\/(jpeg|png|webp);base64,/.test(d) ? '<div><img src="' + esc(d) + '" alt=""></div>' : '';
+        }).join('') + '</div>';
+      $('rAzioni').hidden = true; $('rLinkPdf').hidden = true;
+    }).catch(function (e) { toast(e.name === 'AbortError' ? 'Connessione troppo lenta, riprova' : e.message, 5000); });
+  }
+
+  var CAMPI = { nData: 'data', nMatricola: 'matricola', nTipo: 'tipoMotore', nOre: 'oreMotore', nCliente: 'cliente', nIndirizzo: 'indirizzoCliente', nLavori: 'lavori', nNote: 'noteInterne', nLuogo: 'luogo', nFirmatario: 'firmatario' };
+  Object.keys(CAMPI).forEach(function (id) {
+    $(id).addEventListener('input', function () { if (!form) return; form[CAMPI[id]] = this.value; salvaBozza(); });
+  });
+  $('nFotoPdf').onchange = function () { form.fotoNelPdf = this.checked; salvaBozza(); };
+  $('nMatricola').addEventListener('change', function () { applicaMotore(this.value, false); mostraForm(); salvaBozza(); });
+  $('nOre').addEventListener('input', controllaOre);
+  $('nCliente').addEventListener('change', function () {
+    var c = clientiTutti().filter(function (x) { return normT(x.RagioneSociale) === normT(form.cliente); })[0];
+    if (c) { form.cliente = c.RagioneSociale; if (c.Indirizzo) form.indirizzoCliente = c.Indirizzo; mostraForm(); salvaBozza(); }
+    controllaSimili();
+  });
+  // compila in automatico tipo motore e cliente dal database
+  function applicaMotore(matricola, forza) {
+    form.matricola = normM(matricola);
+    var m = motoriTutti().filter(function (x) { return x.Matricola === form.matricola; })[0];
+    if (!m) return;
+    if (forza || !form.tipoMotore) form.tipoMotore = m.TipoMotore || '';
+    if (forza || !form.cliente) { form.cliente = m.Cliente || ''; form.indirizzoCliente = m.Indirizzo || ''; }
+  }
+  function infoMotore() {
+    var box = $('nInfoMotore');
+    var k = normM(form.matricola);
+    var m = k && motoriTutti().filter(function (x) { return x.Matricola === k; })[0];
+    var st = ST(S());
+    if (!m) { box.hidden = !k; box.textContent = k ? st.Oggetto + ' nuovo: verrà aggiunto al database' : ''; return; }
+    var n = interventiTutti().filter(function (i) { return normM(i.Matricola) === k && !annullato(i); }).length;
+    var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
+    box.hidden = false;
+    box.innerHTML = st.Oggetto + ' conosciuto: ' + n + ' interventi, ultimo il ' + esc(dataIt(m.UltimoIntervento)) + (m.UltimeOre ? ' a ' + esc(m.UltimeOre) + ' ' + st.unita : '') +
+      (pr.length ? '<br><b>Promemoria:</b> ' + pr.map(function (p) { return esc(p.Testo) + ' (' + esc(p._motivi || 'senza scadenza') + ')'; }).join('; ') : '');
+  }
+
+  // ore motore / km piu' bassi dell'ultima volta: solo un avviso, il rapporto si salva lo stesso
+  function numeroMis(v) {
+    var t = String(v == null ? '' : v).replace(/\s/g, '');
+    if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
+    t = t.replace(',', '.');
+    return t === '' ? NaN : Number(t);
+  }
+  function controllaOre() {
+    var box = $('nAvvisoOre');
+    if (!form) { box.hidden = true; return; }
+    var k = normM(form.matricola), v = numeroMis(form.oreMotore), st = ST(S());
+    if (!k || isNaN(v)) { box.hidden = true; return; }
+    var max = NaN, quando = '';
+    interventiTutti().forEach(function (i) {
+      if (normM(i.Matricola) !== k || i.Commessa === form.commessa || annullato(i) || (form.sostituisce && i.Commessa === form.sostituisce)) return;
+      var n = numeroMis(i.OreMotore);
+      if (!isNaN(n) && !(n <= max)) { max = n; quando = i.Data; }
+    });
+    var m = motoriTutti().filter(function (x) { return x.Matricola === k; })[0];
+    var nm = m ? numeroMis(m.UltimeOre) : NaN;
+    if (!isNaN(nm) && !(nm <= max)) { max = nm; quando = ''; }
+    if (isNaN(max) || v >= max) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = '<b>Attenzione:</b> ' + esc(st.mis.toLowerCase()) + ' non in sequenza. Hai scritto <b>' + esc(form.oreMotore) + '</b>, ma l\'ultima volta erano <b>' + esc(String(max)) + ' ' + esc(st.unita) + '</b>' +
+      (quando ? ' (intervento del ' + esc(dataIt(quando)) + ')' : '') + '. Controlla il valore: puoi salvare lo stesso.';
+  }
+
+  // foto: ridotte a 1600 px per non riempire il telefono e inviare in fretta
+  function aggiungiFoto(files) {
+    var lista = Array.prototype.slice.call(files || []);
+    var seq = Promise.resolve();
+    lista.forEach(function (f) {
+      seq = seq.then(function () { return comprimi(f); }).then(function (img) { form.foto.push(img); disegnaFoto(); salvaBozza(); })
+        .catch(function () { toast('Foto non leggibile: ' + f.name); });
+    });
+  }
+  function comprimi(file) {
+    return new Promise(function (ok, ko) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var max = 1600, w = img.naturalWidth, h = img.naturalHeight, s = Math.min(1, max / Math.max(w, h));
+        var c = document.createElement('canvas'); c.width = Math.round(w * s); c.height = Math.round(h * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        ok({ d: c.toDataURL('image/jpeg', 0.72), w: c.width, h: c.height });
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); ko(); };
+      img.src = url;
+    });
+  }
+  $('nFotoCam').onchange = function () { aggiungiFoto(this.files); this.value = ''; };
+  $('nFotoGal').onchange = function () { aggiungiFoto(this.files); this.value = ''; };
+  function disegnaFoto() {
+    $('nFoto').innerHTML = form.foto.map(function (f, i) { return '<div><img src="' + f.d + '" alt=""><button data-togli="' + i + '" aria-label="Togli">&times;</button></div>'; }).join('');
+  }
+  $('nFoto').onclick = function (e) {
+    var b = e.target.closest('[data-togli]'); if (!b) return;
+    if (confirm('Togliere questa foto?')) { form.foto.splice(Number(b.dataset.togli), 1); disegnaFoto(); salvaBozza(); }
+  };
+
+  // posizione GPS (funziona anche senza internet)
+  function rilevaPosizione(silenzioso) {
+    if (!navigator.geolocation) { if (!silenzioso) toast('Posizione non disponibile su questo dispositivo'); return; }
+    $('nPosizione').textContent = 'Rilevo la posizione...';
+    navigator.geolocation.getCurrentPosition(function (p) {
+      if (!form) return;
+      form.lat = p.coords.latitude.toFixed(6); form.lon = p.coords.longitude.toFixed(6); form.precisione = Math.round(p.coords.accuracy);
+      disegnaPosizione(); salvaBozza();
+    }, function (err) {
+      disegnaPosizione();
+      if (!silenzioso) toast(err.code === 1 ? 'Permesso posizione negato: attivalo nelle impostazioni del browser' : 'Posizione non trovata, riprova all\'aperto', 5000);
+    }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 120000 });
+  }
+  function disegnaPosizione() {
+    $('nPosizione').innerHTML = form && form.lat
+      ? 'Posizione: ' + esc(form.lat) + ', ' + esc(form.lon) + ' (±' + esc(form.precisione) + ' m) · <a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + esc(form.lat) + ',' + esc(form.lon) + '">mappa</a>'
+      : 'Posizione non rilevata';
+  }
+  $('btnPosizione').onclick = function () { rilevaPosizione(false); };
+
+  // firme
+  var firmaChi = '';
+  var ctxF, disegnando = false, haTratti = false;
+  function apriFirma(chi) {
+    firmaChi = chi;
+    $('fTitolo').textContent = chi === 'salvata' ? 'La tua firma (resta salvata su questo dispositivo)' : chi === 'tecnico' ? 'Firma del tecnico' : 'Firma del cliente';
+    $('dlgFirma').showModal();
+    var c = $('fCanvas'), r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    c.width = r.width * dpr; c.height = r.height * dpr;
+    ctxF = c.getContext('2d'); ctxF.scale(dpr, dpr);
+    ctxF.lineWidth = 2.4; ctxF.lineCap = 'round'; ctxF.lineJoin = 'round'; ctxF.strokeStyle = '#0b2a6f';
+    haTratti = false;
+  }
+  (function () {
+    var c = $('fCanvas');
+    function pt(e) { var r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+    c.addEventListener('pointerdown', function (e) { disegnando = true; haTratti = true; c.setPointerCapture(e.pointerId); var p = pt(e); ctxF.beginPath(); ctxF.moveTo(p[0], p[1]); ctxF.lineTo(p[0] + 0.1, p[1] + 0.1); ctxF.stroke(); });
+    c.addEventListener('pointermove', function (e) { if (!disegnando) return; var p = pt(e); ctxF.lineTo(p[0], p[1]); ctxF.stroke(); });
+    ['pointerup', 'pointercancel'].forEach(function (ev) { c.addEventListener(ev, function () { disegnando = false; }); });
+  })();
+  $('fPulisci').onclick = function () { var c = $('fCanvas'); ctxF.clearRect(0, 0, c.width, c.height); haTratti = false; };
+  $('fAnnulla').onclick = function () { $('dlgFirma').close(); };
+  $('fOk').onclick = function () {
+    var img = '';
+    if (haTratti) {
+      // firma ridotta e su fondo bianco: PDF leggero
+      var src = $('fCanvas'), k = Math.min(1, 700 / src.width), c = document.createElement('canvas');
+      c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+      var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0, c.width, c.height);
+      img = c.toDataURL('image/jpeg', 0.85);
+    }
+    var chi = firmaChi;
+    $('dlgFirma').close();
+    if (chi === 'salvata') {
+      if (!img) { toast('Firma vuota: non salvata'); return; }
+      salvaFirmaTecnico(img).then(function () { toast('Firma salvata: verrà messa da sola nei nuovi rapporti', 4000); disegnaImpostazioni(); });
+      return;
+    }
+    if (!form) return;
+    if (chi === 'tecnico') form.firmaTecnico = img; else form.firmaCliente = img;
+    disegnaFirme(); salvaBozza();
+    // la prima volta che il tecnico firma, chiedo una sola volta se vuole salvarla
+    if (chi === 'tecnico' && img && !firmaSalvata && sess && !localStorage.getItem('vp_firma_chiesta_' + sess.sigla)) {
+      localStorage.setItem('vp_firma_chiesta_' + sess.sigla, '1');
+      if (confirm('Vuoi salvare questa firma su questo dispositivo? Così viene messa da sola nei prossimi rapporti.\n\nPuoi cambiarla o eliminarla quando vuoi da "Impostazioni", in fondo alla pagina iniziale.'))
+        salvaFirmaTecnico(img).then(function () { toast('Firma salvata'); });
+    }
+  };
+  $('btnFirmaTec').onclick = function () { apriFirma('tecnico'); };
+  $('btnFirmaCli').onclick = function () { apriFirma('cliente'); };
+  function disegnaFirme() {
+    var ft = imgFirma(form.firmaTecnico), fc = imgFirma(form.firmaCliente);
+    $('btnFirmaTec').innerHTML = ft ? '<img src="' + ft + '" alt="firma tecnico">' : 'Tocca per firmare';
+    $('btnFirmaCli').innerHTML = fc ? '<img src="' + fc + '" alt="firma cliente">' : 'Tocca per firmare';
+  }
+
+  $('btnAnnulla').onclick = function () {
+    if ((form.lavori || form.foto.length || form.matricola) && !confirm(form.revisione ?
+      'Cancellare questa correzione? Il rapporto ' + numLeg(form.sostituisce) + ' resta comunque ANNULLATO.' : 'Cancellare questo intervento non salvato?')) return;
+    // se l'intervento può essere già arrivato a Google, lo cancello anche lì
+    var annullata = form.id && (form.caricataAgg || bozzaUtile(form)) ? form.id : '';
+    clearTimeout(bozzaTimer);
+    var chiave = chiaveBozza(form.id);
+    form = null; idb.del('kv', chiave); indietro();
+    if (annullata) idb.put('coda', { tipo: 'annullaBozza', dati: { id: annullata }, creato: new Date().toISOString() }).then(function () { sincronizza(false); });
+  };
+
+  $('btnSalva').onclick = function () {
+    var err = '';
+    form.matricola = normM(form.matricola);
+    if (!form.matricola) err = S() === 'T' ? 'Manca la targa' : 'Manca la matricola del motore';
+    else if (!form.lavori.trim()) err = 'Descrivi i lavori eseguiti';
+    $('nErrore').textContent = err;
+    if (err) return;
+    if (!form.firmaCliente && !confirm('Manca la firma del cliente. Salvare lo stesso?')) return;
+    var btn = this; btn.disabled = true; btn.textContent = 'Creo il rapporto...';
+    var r = Object.assign({}, form, {
+      commessa: form.revisione || prossimoNumero(), tecnico: sess.sigla, nomeTecnico: sess.nome || sess.sigla, settore: S(),
+      creato: new Date().toISOString(), inviato: false
+    });
+    var pref = r.commessa.slice(0, r.commessa.lastIndexOf('-') + 1);
+    if (!r.revisione) localStorage.setItem('vp_num_' + pref, String(Math.max(Number(localStorage.getItem('vp_num_' + pref)) || 0, Number(r.commessa.slice(pref.length)) || 0)));
+    creaPdf(r).then(function (pdf) {
+      r.pdf = pdf;
+      var perServer = { settore: r.settore, commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
+        cliente: r.cliente, indirizzoCliente: r.indirizzoCliente, lavori: r.lavori, noteInterne: r.noteInterne, firmatario: r.firmatario,
+        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf, bozzaId: r.id || '', sostituisce: r.sostituisce || '' };
+      return idb.put('rapporti', r).then(function () { return idb.put('coda', { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }); });
+    }).then(function () {
+      clearTimeout(bozzaTimer);
+      var chiave = chiaveBozza(r.id);
+      form = null;
+      return idb.del('kv', chiave);
+    }).then(caricaLocale).then(function () {
+      apriRapporto(r.commessa, true);
+      sincronizza(false);
+    }).catch(function (e) {
+      $('nErrore').textContent = 'Errore nel salvataggio: ' + e.message;
+    }).finally(function () { btn.disabled = false; btn.textContent = 'Salva e crea rapporto PDF'; });
+  };
+
+  /* ---------------- PDF ---------------- */
+  var immaginiCache = {};
+  function caricaImg(src) {
+    if (!src) return Promise.resolve(null);
+    if (immaginiCache[src]) return Promise.resolve(immaginiCache[src]);
+    return new Promise(function (ok) {
+      var img = new Image();
+      img.onload = function () { var c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext('2d').drawImage(img, 0, 0); immaginiCache[src] = { d: c.toDataURL('image/png'), w: c.width, h: c.height }; ok(immaginiCache[src]); };
+      img.onerror = function () { ok(null); };
+      img.src = src;
+    });
+  }
+  // il PDF usa i caratteri standard (come Windows): emoji e simboli strani diventerebbero segni senza senso,
+  // quindi li converto (ł -> l, ✓ -> v, → -> ->) o li tolgo
+  var EXTRA_PDF = '€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ';
+  var SOSTITUZIONI_PDF = { 'ł': 'l', 'Ł': 'L', 'đ': 'd', 'Đ': 'D', 'ı': 'i', 'ș': 's', 'Ș': 'S', 'ț': 't', 'Ț': 'T', '✓': 'v', '✔': 'v', '✗': 'x', '✘': 'x',
+    '→': '->', '←': '<-', '≥': '>=', '≤': '<=', '≠': '<>', '≈': '~', '′': "'", '″': '"', '‐': '-', '‑': '-', '−': '-', '\u00ad': '', '\u200b': '', '\u2009': ' ', '\u202f': ' ' };
+  function testoPdf(t) {
+    return String(t == null ? '' : t).replace(/\r\n?/g, '\n').replace(/[^\n\x20-\x7e\xa0-\xff]/g, function (c) {
+      if (EXTRA_PDF.indexOf(c) >= 0) return c;
+      if (SOSTITUZIONI_PDF[c] !== undefined) return SOSTITUZIONI_PDF[c];
+      var base = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return /^[\x20-\x7e\xa0-\xff]$/.test(base) ? base : '';
+    });
+  }
+  function creaPdf(r) {
+    var T = r.settore === 'T' ? 'T' : 'P';
+    return Promise.all([caricaImg((CFG.AZIENDA || {}).logo), caricaImg((CFG.LOGO_SEZIONE || {})[T])]).then(function (img) {
+      var logo = img[0], logoSez = img[1];
+      var J = window.jspdf.jsPDF;
+      var doc = new J({ unit: 'mm', format: 'a4', compress: true });
+      var testoOrig = doc.text.bind(doc), dividiOrig = doc.splitTextToSize.bind(doc);
+      doc.text = function (t, x, yy, o) { return testoOrig(Array.isArray(t) ? t.map(testoPdf) : testoPdf(t), x, yy, o); };
+      doc.splitTextToSize = function (t, w, o) { return dividiOrig(testoPdf(t), w, o); };
+      var M = 15, W = 210, H = 297, y = M, larg = W - 2 * M;
+      var st = ST(r.settore);
+      var BLU = [22, 48, 82], ARA = [240, 132, 0], GRI = [105, 114, 126], SF = [244, 247, 250], BOR = [212, 220, 230];
+      var az = CFG.AZIENDA || { nome: '', righe: [] };
+      var rigaSet = (CFG.RIGA_SEZIONE || {})[T];
+      function col(c) { doc.setTextColor(c[0], c[1], c[2]); }
+      function riempi(c) { doc.setFillColor(c[0], c[1], c[2]); }
+      function bordo(c) { doc.setDrawColor(c[0], c[1], c[2]); }
+      function nuovaPagina(spazio) { if (y + spazio > H - 20) { doc.addPage(); y = M; return true; } return false; }
+
+      // intestazione: logo officina, dati, logo Volvo a destra
+      var xT = M, hLogo = 22;
+      if (logo) { var lw = hLogo * logo.w / logo.h; doc.addImage(logo.d, 'PNG', M, y, lw, hLogo); xT = M + lw + 5; }
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(15); col(BLU); doc.text(az.nome || '', xT, y + 5.5);
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); col(GRI);
+      var yR = y + 10.5;
+      (az.righe || []).forEach(function (t) { doc.text(String(t), xT, yR); yR += 4.2; });
+      if (CFG.AUTORIZZAZIONE) { doc.setFont('helvetica', 'bold'); col(ARA); doc.text(String(CFG.AUTORIZZAZIONE), xT, yR); yR += 4.2; }
+      if (rigaSet) { doc.setFont('helvetica', 'bold'); col(BLU); doc.text(String(rigaSet), xT, yR); yR += 4.2; }
+      if (logoSez) { var sw = T === 'T' ? 44 : 30, sh = sw * logoSez.h / logoSez.w; doc.addImage(logoSez.d, 'PNG', W - M - sw, y + (hLogo - sh) / 2, sw, sh); }
+      y = Math.max(y + hLogo, yR - 2) + 4;
+
+      // barra del titolo
+      riempi(BLU); doc.rect(M, y, larg, 12, 'F');
+      riempi(ARA); doc.rect(M, y + 12, larg, 1.2, 'F');
+      doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5);
+      doc.text('RAPPORTO DI INTERVENTO', M + 4, y + 7.8);
+      doc.setFontSize(10.5); doc.text('N. ' + numLeg(r.commessa), W - M - 4, y + 5.3, { align: 'right' });
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text('Data: ' + dataIt(r.data), W - M - 4, y + 9.6, { align: 'right' });
+      y += 19;
+      if (r.sostituisce) {
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9); col(ARA);
+        doc.text('Questo rapporto sostituisce il rapporto N. ' + numLeg(r.sostituisce) + ', annullato.', M, y - 1.5);
+        y += 4;
+      }
+
+      // riquadri con etichetta piccola e valore in grassetto
+      function riquadro(x, w, titolo, campi) {
+        var testi = campi.map(function (c) { doc.setFont('helvetica', 'bold'); doc.setFontSize(10); return doc.splitTextToSize(String(c[1] || '-'), w - 8); });
+        var h = 11;
+        campi.forEach(function (c, i) { h += (c[0] ? 3.8 : 0) + testi[i].length * 4.6 + 1.8; });
+        return { h: h, disegna: function (hh) {
+          riempi(SF); bordo(BOR); doc.setLineWidth(0.25); doc.roundedRect(x, y, w, hh, 2, 2, 'FD');
+          doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5); col(BLU); doc.text(titolo, x + 4, y + 5.8);
+          riempi(ARA); doc.rect(x + 4, y + 7.2, 9, 0.8, 'F');
+          var yy = y + 12;
+          campi.forEach(function (c, i) {
+            if (c[0]) { doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); col(GRI); doc.text(String(c[0]).toUpperCase(), x + 4, yy); yy += 3.8; }
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(25); doc.text(testi[i], x + 4, yy); yy += testi[i].length * 4.6 + 1.8;
+          });
+        } };
+      }
+      function coppia(a, b) { var hh = Math.max(a.h, b.h); a.disegna(hh); b.disegna(hh); y += hh + 4; }
+      var cw = (larg - 5) / 2;
+      coppia(riquadro(M, cw, 'CLIENTE', [['Ragione sociale', r.cliente], ['Indirizzo', r.indirizzoCliente]]),
+             riquadro(M + cw + 5, cw, st.riquadro, [[st.chiave, r.matricola], [st.tipo, r.tipoMotore], [st.mis, r.oreMotore]]));
+      var luogo = [r.luogo, r.lat ? 'GPS ' + r.lat + ', ' + r.lon : ''].filter(Boolean).join(' - ');
+      coppia(riquadro(M, cw, "LUOGO DELL'INTERVENTO", [['', luogo]]),
+             riquadro(M + cw + 5, cw, 'TECNICO', [['', r.nomeTecnico + ' (' + r.tecnico + ')']]));
+      y += 2;
+
+      // titolo di sezione: barretta arancione + linea
+      function sezione(t) {
+        nuovaPagina(18);
+        riempi(ARA); doc.rect(M, y - 4.2, 1.6, 5.6, 'F');
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(10.5); col(BLU); doc.text(t, M + 4, y);
+        bordo(BOR); doc.setLineWidth(0.3); doc.line(M + 6 + doc.getTextWidth(t), y - 1.4, W - M, y - 1.4);
+        y += 6.5;
+      }
+
+      sezione('LAVORI ESEGUITI');
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(25);
+      doc.splitTextToSize(r.lavori || '-', larg - 4).forEach(function (riga) { if (nuovaPagina(6)) { doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5); doc.setTextColor(25); } doc.text(riga, M + 2, y); y += 5.2; });
+      y += 5;
+
+      // foto
+      if (r.fotoNelPdf !== false && r.foto && r.foto.length) {
+        nuovaPagina(80);
+        sezione('FOTO');
+        var fw0 = (larg - 6) / 2, maxH = 52, colF = 0, rigaH = 0;
+        r.foto.forEach(function (f) {
+          var w = fw0, h = fw0 * f.h / f.w; if (h > maxH) { h = maxH; w = maxH * f.w / f.h; }
+          if (colF === 0) nuovaPagina(h + 4);
+          var xf = M + colF * (fw0 + 6) + (fw0 - w) / 2;
+          doc.addImage(f.d, 'JPEG', xf, y, w, h);
+          bordo(BOR); doc.setLineWidth(0.3); doc.rect(xf, y, w, h);
+          rigaH = Math.max(rigaH, h);
+          colF++; if (colF === 2) { colF = 0; y += rigaH + 5; rigaH = 0; }
+        });
+        if (colF) y += rigaH + 5;
+      }
+
+      // firme
+      nuovaPagina(43); y += 2;
+      doc.setFont('helvetica', 'italic'); doc.setFontSize(9); col(GRI);
+      var tf = doc.splitTextToSize(CFG.TESTO_FIRMA || '', larg); doc.text(tf, M, y); y += 4.5 * tf.length + 2;
+      var fw = (larg - 8) / 2;
+      [[M, 'FIRMA DEL TECNICO', r.firmaTecnico, r.nomeTecnico], [M + fw + 8, 'FIRMA DEL CLIENTE', r.firmaCliente, r.firmatario]].forEach(function (f) {
+        bordo(BOR); doc.setLineWidth(0.3); doc.roundedRect(f[0], y, fw, 28, 2, 2);
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(7.5); col(GRI); doc.text(f[1], f[0] + 3, y + 4.5);
+        if (f[2]) { var p = doc.getImageProperties(f[2]); var ih = 19, iw = Math.min(fw - 6, ih * p.width / p.height); ih = iw * p.height / p.width; doc.addImage(f[2], f[2].indexOf('image/png') > 0 ? 'PNG' : 'JPEG', f[0] + (fw - iw) / 2, y + 6.5, iw, ih); }
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(25); doc.text(String(f[3] || ''), f[0] + 3, y + 33);
+      });
+
+      // piè di pagina su ogni pagina
+      var tot = doc.getNumberOfPages();
+      var piede = [az.nome].concat(az.righe || []).filter(Boolean).join('  ·  ');
+      for (var i = 1; i <= tot; i++) {
+        doc.setPage(i);
+        bordo(BOR); doc.setLineWidth(0.3); doc.line(M, H - 15, W - M, H - 15);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); col(GRI);
+        doc.text(piede, M, H - 10.5);
+        doc.text('Rapporto ' + numLeg(r.commessa) + ' del ' + dataIt(r.data) + ' - ' + st.chiave + ' ' + r.matricola, M, H - 6.8);
+        doc.setFont('helvetica', 'bold'); doc.text('Pagina ' + i + ' di ' + tot, W - M, H - 6.8, { align: 'right' });
+      }
+      return doc.output('datauristring');
+    });
+  }
+  function pdfFile(r) {
+    var b64 = r.pdf.split(',')[1], bin = atob(b64), arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    var nome = ('Rapporto ' + numLeg(r.commessa) + ' - ' + r.matricola).replace(/[\\\/:*?"<>|\u0000-\u001f]+/g, '-') + '.pdf';
+    return new File([arr], nome, { type: 'application/pdf' });
+  }
+
+  /* ---------------- rapporto: dettaglio, invio, stampa ---------------- */
+  var rapportoLocale = null;
+  function apriRapporto(commessa, appenaCreato) {
+    idb.get('rapporti', commessa).then(function (loc) {
+      rapportoLocale = loc || null;
+      rapportoAperto = interventiTutti().filter(function (i) { return i.Commessa === commessa; })[0] || (loc && formaServer(loc));
+      if (!rapportoAperto) return;
+      if (appenaCreato) { pila = ['home']; history.replaceState({}, ''); }
+      vai('rapporto');
+      disegnaRapporto(appenaCreato);
+    });
+  }
+  function apriRapportoAggiorna(commessa) {
+    idb.get('rapporti', commessa).then(function (loc) {
+      rapportoLocale = loc || null;
+      rapportoAperto = interventiTutti().filter(function (i) { return i.Commessa === commessa; })[0] || rapportoAperto;
+      disegnaRapporto(/^Rapporto creato/.test($('rTitolo').textContent));
+    });
+  }
+  function disegnaRapporto(appenaCreato) {
+    var i = rapportoAperto, loc = rapportoLocale;
+    $('rTitolo').textContent = (appenaCreato ? 'Rapporto creato: ' : 'Intervento ') + numLeg(i.Commessa);
+    var inviato = !loc || loc.inviato;
+    var st = ST(S());
+    var ann = annullato(i) || !!(loc && loc.annullato);
+    var nuovo = ann && interventiTutti().filter(function (x) { return x.Sostituisce === i.Commessa; })[0];
+    $('rStato').classList.toggle('annullato', ann);
+    $('rStato').textContent = ann ? 'RAPPORTO ANNULLATO' + (i.AnnullatoIl ? ' il ' + dataIt(String(i.AnnullatoIl).slice(0, 10)) + String(i.AnnullatoIl).slice(10) : '') +
+        (i.AnnullatoDa ? ' da ' + i.AnnullatoDa : '') + (i.MotivoAnnullo ? '. Motivo: ' + i.MotivoAnnullo : '') + '. ' +
+        (nuovo ? 'Il rapporto valido è il ' + numLeg(nuovo.Commessa) + '.' : 'Il rapporto corretto non è ancora stato fatto.')
+      : (inviato ? 'Salvato nel database e nella cartella Drive del ' + st.oggetto + '.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.' +
+          coda.filter(function (c) { return c.tipo === 'salvaIntervento' && c.dati.commessa === i.Commessa && c.errore; }).map(function (c) { return ' Ultimo invio rifiutato: ' + c.errore + '.'; }).join('')) +
+        (i.Sostituisce ? ' Sostituisce il rapporto annullato ' + numLeg(i.Sostituisce) + '.' : '');
+    var luogo = i.LuogoIntervento || (loc && (loc.luogoServer || loc.luogo)) || '';
+    var mappa = i.Lat ? '<a target="_blank" rel="noopener" href="https://www.google.com/maps?q=' + esc(i.Lat) + ',' + esc(i.Lon) + '">apri mappa</a>' : '';
+    $('rDettaglio').innerHTML = '<dl>' +
+      '<dt>Data</dt><dd>' + esc(dataIt(i.Data)) + '</dd>' +
+      '<dt>Tecnico</dt><dd>' + esc(i.Tecnico) + '</dd>' +
+      '<dt>' + st.chiave + '</dt><dd><a href="#" data-motore="' + esc(normM(i.Matricola)) + '">' + esc(i.Matricola) + '</a></dd>' +
+      '<dt>' + st.tipo + '</dt><dd>' + esc(i.TipoMotore) + '</dd>' +
+      '<dt>' + st.mis + '</dt><dd>' + esc(i.OreMotore) + '</dd>' +
+      '<dt>Cliente</dt><dd>' + esc(i.Cliente) + '<br>' + esc(i.IndirizzoCliente) + '</dd>' +
+      '<dt>Luogo</dt><dd>' + esc(luogo) + ' ' + mappa + '</dd>' +
+      '<dt>Lavori</dt><dd>' + esc(i.LavoriEseguiti) + '</dd>' +
+      (i.NoteInterne ? '<dt>Note interne</dt><dd class="nota-interna">' + esc(i.NoteInterne) + '</dd>' : '') +
+      '<dt>Foto</dt><dd>' + esc(i.NumFoto || '0') + (i.LinkFoto ? ' · <a target="_blank" rel="noopener" href="' + esc(i.LinkFoto) + '">vedi su Drive</a>' : '') + '</dd>' +
+      '</dl>';
+    var haPdf = !!(loc && loc.pdf) && !ann;
+    $('rAzioni').hidden = !haPdf;
+    var puo = !ann && puoAnnullare(i);
+    // annullato ma il rapporto corretto non è stato salvato (es. correzione lasciata a metà): si può rifare
+    var rifai = ann && !nuovo && puoRifare(i);
+    $('btnAnnullaRifai').hidden = !puo && !rifai; $('rAnnullaInfo').hidden = !puo;
+    $('btnAnnullaRifai').textContent = rifai ? 'Rifai il rapporto corretto' : 'Annulla e rifai questo rapporto';
+    if (puo) {
+      var d = quandoRegistrato(i);
+      $('rAnnullaInfo').textContent = archivio.supervisore ? 'Come responsabile puoi annullarlo in qualsiasi momento.'
+        : 'Se hai sbagliato qualcosa puoi annullarlo e rifarlo fino al ' + new Date(d.getTime() + ORE_ANNULLO * 3600000).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) + '.';
+    }
+    // il file si prepara subito: al tocco su "Invia" il telefono deve aprire la condivisione senza attese
+    pdfPronto = null;
+    if (haPdf) setTimeout(function () { if (rapportoLocale === loc) pdfPronto = pdfFile(loc); }, 0);
+    var link = i.LinkPDF || (loc && loc.linkPdf);
+    $('rLinkPdf').hidden = !link; if (link) $('rLinkPdf').href = link;
+  }
+  var pdfPronto = null;
+  function filePdfAperto() { return pdfPronto && pdfPronto.name.indexOf(numLeg(rapportoLocale.commessa) + ' - ') > 0 ? pdfPronto : pdfFile(rapportoLocale); }
+  $('btnCondividi').onclick = function () {
+    var f = filePdfAperto();
+    if (navigator.canShare && navigator.canShare({ files: [f] })) {
+      // solo il file: con titolo e testo insieme alcuni telefoni Android rifiutano la condivisione
+      navigator.share({ files: [f] }).catch(function (e) {
+        if (e.name === 'AbortError') return;
+        scarica(f); toast('Il telefono non ha permesso la condivisione: il PDF è stato scaricato, allegalo da WhatsApp o dalla mail', 7000);
+      });
+    } else {
+      scarica(f); toast('PDF scaricato: allegalo alla mail o a WhatsApp Web', 5000);
+    }
+  };
+  function scarica(f) {
+    var a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  }
+  $('btnScarica').onclick = function () { scarica(filePdfAperto()); };
+  $('btnStampa').onclick = function () {
+    var f = filePdfAperto(), url = URL.createObjectURL(f);
+    if (/Android/i.test(navigator.userAgent)) {
+      // su Android il browser non stampa i PDF: lo scarico e si stampa dal visualizzatore PDF del telefono
+      scarica(f); toast('PDF scaricato: aprilo dalla notifica o da "File" e usa Stampa (⋮ > Stampa)', 8000);
+      return;
+    }
+    if (/iPhone|iPad/i.test(navigator.userAgent)) {
+      if (navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(function () {}); toast('Scegli "Stampa" dall\'elenco', 5000); }
+      else window.open(url, '_blank');
+      return;
+    }
+    var fr = $('frameStampa');
+    fr.onload = function () { try { fr.contentWindow.focus(); fr.contentWindow.print(); } catch (e) { window.open(url, '_blank'); } };
+    fr.src = url;
+  };
+
+  function puoRifare(i) {
+    return !!sess && (archivio.supervisore || i.Tecnico === sess.sigla || i.AnnullatoDa === sess.sigla);
+  }
+  function prossimaRevisione(c) {
+    var base = String(c).replace(/-R\d+$/, ''), max = 0;
+    interventiTutti().forEach(function (x) { var m = String(x.Commessa).match(/-R(\d+)$/); if (m && x.Commessa.indexOf(base + '-R') === 0) max = Math.max(max, Number(m[1])); });
+    return base + '-R' + (max + 1);
+  }
+  // apre il modulo del rapporto corretto, già compilato con i dati di quello annullato
+  function apriRevisione(i, loc, settore, revisione) {
+    salvaSubito();
+    var f = formVuoto();
+    ['data', 'matricola', 'tipoMotore', 'oreMotore', 'cliente', 'indirizzoCliente', 'lavori', 'noteInterne', 'luogo', 'lat', 'lon', 'precisione', 'firmatario'].forEach(function (k) {
+      var v = loc ? loc[k] : { data: i.Data, matricola: i.Matricola, tipoMotore: i.TipoMotore, oreMotore: i.OreMotore, cliente: i.Cliente, indirizzoCliente: i.IndirizzoCliente,
+        lavori: i.LavoriEseguiti, noteInterne: i.NoteInterne, luogo: i.LuogoIntervento, lat: i.Lat, lon: i.Lon, precisione: i.Precisione, firmatario: i.FirmatarioCliente }[k];
+      if (v != null) f[k] = String(v);
+    });
+    if (loc && loc.foto && loc.foto.length) f.foto = loc.foto.slice();
+    if (loc && loc.fotoNelPdf === false) f.fotoNelPdf = false;
+    f.settore = settore; f.revisione = revisione; f.sostituisce = i.Commessa;
+    form = f; salvaBozza();
+    vai('nuovo', true); mostraForm();
+  }
+  $('btnAnnullaRifai').onclick = function () {
+    var i = rapportoAperto, loc = rapportoLocale, settore = S();
+    if (i && annullato(i) && puoRifare(i)) { apriRevisione(i, loc, settore, prossimaRevisione(i.Commessa)); return; }
+    if (!i || !puoAnnullare(i)) return;
+    if (!navigator.onLine) { toast('Per annullare un rapporto serve la connessione'); return; }
+    if (!confirm('Annullare il rapporto ' + numLeg(i.Commessa) + '?\n\nNon viene cancellato: resta nell\'archivio segnato ANNULLATO. ' +
+      'Subito dopo si apre il rapporto corretto con lo stesso numero (revisione), già compilato: lo controlli, lo fai firmare di nuovo e lo salvi.\n\n' +
+      'Se avevi già mandato il PDF al cliente, mandagli poi quello nuovo.')) return;
+    var motivo = prompt('Perché lo annulli? (es. ore motore sbagliate, cliente sbagliato)');
+    if (motivo === null) return;
+    motivo = motivo.trim();
+    if (motivo.length < 3) { toast('Scrivi il motivo dell\'annullamento', 4000); return; }
+    var btn = this; btn.disabled = true; btn.textContent = 'Annullo...';
+    api('annullaIntervento', { commessa: i.Commessa, settore: settore, motivo: motivo }, 60).then(function (r) {
+      if (!r.ok) throw new Error(r.errore || 'Annullamento non riuscito');
+      // segno subito l'annullamento anche nei dati sul telefono (la sincronizzazione poi porta quelli del server)
+      ((archivio[settore] || {}).interventi || []).concat(dati.interventi).forEach(function (x) { if (x.Commessa === i.Commessa) x.Stato = 'ANNULLATO'; });
+      var segna = loc ? idb.put('rapporti', Object.assign({}, loc, { annullato: true })) : Promise.resolve();
+      return segna.then(function () {
+        apriRevisione(i, loc, settore, r.revisione);
+        toast('Rapporto ' + numLeg(i.Commessa) + ' annullato: ora correggi e salva il ' + numLeg(r.revisione), 6000);
+        sincronizza(false).then(function () {
+          // ore/km del motore ricalcolati dal server senza il rapporto annullato
+          if (form && form.revisione === r.revisione && vistaAttuale() === 'nuovo') { infoMotore(); controllaOre(); }
+        });
+      });
+    }).catch(function (e) {
+      toast('Non annullato: ' + (e.name === 'AbortError' ? 'connessione troppo lenta, riprova' : e.message), 6000);
+    }).finally(function () { btn.disabled = false; if (rapportoAperto) disegnaRapporto(false); });
+  };
+
+  /* ---------------- storico ---------------- */
+  $('sCerca').addEventListener('input', function () { disegnaStorico(); });
+  function contiene(testo, q) { return !q || normT(testo).indexOf(q) >= 0 || String(testo).toLowerCase().indexOf(q.toLowerCase()) >= 0; }
+  function disegnaStorico() {
+    document.querySelectorAll('.schede-tab button').forEach(function (b) { b.classList.toggle('attivo', b.dataset.tab === tabStorico); });
+    var q = $('sCerca').value.trim(), qn = normT(q), html = '';
+    if (tabStorico === 'motori') {
+      var mot = motoriTutti().filter(function (m) { return !q || contiene(m.Matricola, qn) || contiene(m.TipoMotore, qn) || contiene(m.Cliente, qn); });
+      html = mot.map(function (m) {
+        return '<button class="voce" data-motore="' + esc(m.Matricola) + '"><b>' + esc(m.Matricola) + '</b> ' + esc(m.TipoMotore || '') +
+          '<div class="sub">' + esc(m.Cliente || '') + (m.UltimeOre ? ' · ' + esc(m.UltimeOre) + ' ' + ST(S()).unita : '') + (m.UltimoIntervento ? ' · ultimo ' + esc(dataIt(m.UltimoIntervento)) : '') + '</div></button>';
+      }).join('');
+    } else if (tabStorico === 'interventi') {
+      html = interventiTutti().filter(function (i) {
+        return !q || [i.Commessa, i.Matricola, i.TipoMotore, i.Cliente, i.LavoriEseguiti, i.NoteInterne, i.Tecnico, i.Data, dataIt(i.Data)].some(function (x) { return String(x || '').toLowerCase().indexOf(q.toLowerCase()) >= 0 || (qn && normT(x).indexOf(qn) >= 0); });
+      }).slice(0, 200).map(htmlIntervento).join('');
+    } else {
+      var mot2 = motoriTutti();
+      html = clientiTutti().filter(function (c) { return contiene(c.RagioneSociale, qn) || contiene(c.Indirizzo, qn); }).map(function (c) {
+        var n = mot2.filter(function (m) { return normT(m.Cliente) === normT(c.RagioneSociale); }).length;
+        return '<button class="voce" data-cliente="' + esc(c.RagioneSociale) + '"><b>' + esc(c.RagioneSociale) + '</b><div class="sub">' + esc(c.Indirizzo || '') + ' · ' + n + ' ' + ST(S()).pluraleMin + '</div></button>';
+      }).join('');
+    }
+    $('sLista').innerHTML = html || '<p class="vuoto">Nessun risultato</p>';
+  }
+
+  /* ---------------- scheda motore ---------------- */
+  function disegnaMotore() {
+    var k = normM(motoreAperto);
+    var m = motoriTutti().filter(function (x) { return x.Matricola === k; })[0] || { Matricola: k };
+    var st = ST(S());
+    $('titolo').textContent = st.Oggetto + ' ' + k;
+    $('mDati').innerHTML = '<dl><dt>' + st.chiave + '</dt><dd><b>' + esc(m.Matricola) + '</b></dd><dt>' + st.tipo + '</dt><dd>' + esc(m.TipoMotore || '') + '</dd>' +
+      '<dt>Cliente</dt><dd>' + esc(m.Cliente || '') + '<br>' + esc(m.Indirizzo || '') + '</dd><dt>' + st.ultime + '</dt><dd>' + esc(m.UltimeOre || '-') + '</dd>' +
+      '<dt>Ultimo intervento</dt><dd>' + esc(dataIt(m.UltimoIntervento)) + '</dd>' +
+      (m.CartellaLink ? '<dt>Cartella</dt><dd><a target="_blank" rel="noopener" href="' + esc(m.CartellaLink) + '">Apri cartella Drive</a></dd>' : '') + '</dl>';
+    var pr = promemoriaTutti().filter(function (p) { return normM(p.Matricola) === k; });
+    $('mProm').innerHTML = pr.length ? pr.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria</p>';
+    var st = interventiTutti().filter(function (i) { return normM(i.Matricola) === k; });
+    $('mStorico').innerHTML = st.length ? st.map(function (i) {
+      return htmlIntervento(i).replace('</button>', (i.NoteInterne ? '<div class="nota-interna">' + esc(i.NoteInterne) + '</div>' : '') + '</button>');
+    }).join('') : '<p class="vuoto">Nessun intervento</p>';
+  }
+  $('btnNuovoSuMotore').onclick = function () { apriNuovo(motoreAperto); };
+  $('btnPromSuMotore').onclick = function () { vai('promemoria'); $('pMatricola').value = motoreAperto; $('pTesto').focus(); };
+
+  /* ---------------- promemoria ---------------- */
+  function disegnaPromemoria() {
+    var l = promemoriaTutti();
+    $('pLista').innerHTML = l.length ? l.map(htmlPromemoria).join('') : '<p class="vuoto">Nessun promemoria aperto</p>';
+  }
+  $('btnSalvaProm').onclick = function () {
+    var p = { id: (S() === 'T' ? 'PT' : 'P') + Date.now() + sess.sigla, settore: S(), matricola: normM($('pMatricola').value), testo: $('pTesto').value.trim(), scadenzaData: $('pData').value, scadenzaOre: $('pOre').value };
+    $('pErrore').textContent = '';
+    if (!p.testo) { $('pErrore').textContent = 'Scrivi cosa ricordare'; return; }
+    idb.put('coda', { tipo: 'salvaPromemoria', dati: p, creato: new Date().toISOString() }).then(caricaLocale).then(function () {
+      $('pMatricola').value = ''; $('pTesto').value = ''; $('pData').value = ''; $('pOre').value = '';
+      toast('Promemoria aggiunto'); aggiornaStato(); aggiornaVista(); sincronizza(false);
+    });
+  };
+  function chiudiPromemoria(id) {
+    if (!confirm('Segnare il promemoria come fatto?')) return;
+    var inCoda = coda.filter(function (c) { return c.tipo === 'salvaPromemoria' && c.dati.id === id; })[0];
+    var op = inCoda ? idb.del('coda', inCoda.id) : idb.put('coda', { tipo: 'chiudiPromemoria', dati: { id: id, settore: S() }, creato: new Date().toISOString() });
+    op.then(caricaLocale).then(function () { aggiornaStato(); aggiornaVista(); sincronizza(false); });
+  }
+
+  /* ---------------- impostazioni: firma salvata e sblocco con impronta ---------------- */
+  // La firma del tecnico resta solo su questo dispositivo (chiave firma:<sigla>) e si cancella
+  // con tutto il resto se il dispositivo viene disattivato o bloccato.
+  var firmaSalvata = null;
+  function imgFirma(s) { return /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/]+=*$/.test(String(s || '')) ? s : ''; }
+  function salvaFirmaTecnico(img) {
+    if (!sess || !sess.sigla) return Promise.resolve();
+    var k = 'firma:' + sess.sigla;
+    if (!imgFirma(img)) { firmaSalvata = null; return idb.del('kv', k); }
+    firmaSalvata = { img: img, quando: new Date().toISOString() };
+    return idb.put('kv', firmaSalvata, k);
+  }
+  function disegnaImpostazioni() {
+    if (!sess) return;
+    var f = firmaSalvata && imgFirma(firmaSalvata.img);
+    $('iFirma').innerHTML = f ? '<img src="' + f + '" alt="firma salvata"><small>Salvata il ' + esc(new Date(firmaSalvata.quando).toLocaleDateString('it-IT')) + '</small>'
+      : '<p class="vuoto">Nessuna firma salvata: nei rapporti firmi ogni volta.</p>';
+    $('btnFirmaSalva').textContent = f ? 'Cambia la firma' : 'Disegna la firma';
+    $('btnFirmaElimina').hidden = !f; $('btnFirmaSalva').style.gridColumn = f ? '' : '1 / -1';
+    disegnaBio();
+  }
+  $('btnFirmaSalva').onclick = function () { apriFirma('salvata'); };
+  $('btnFirmaElimina').onclick = function () {
+    if (!confirm('Eliminare la firma salvata?\n\nNei prossimi rapporti dovrai firmare ogni volta. I rapporti già fatti o già iniziati non cambiano.')) return;
+    salvaFirmaTecnico('').then(function () { toast('Firma eliminata'); disegnaImpostazioni(); });
+  };
+
+  // Sblocco con impronta / volto / Windows Hello (WebAuthn). È una comodità al posto del PIN:
+  // l'impronta non arriva mai all'app, la controlla il dispositivo, che risponde con una firma digitale.
+  // Funziona con le impronte o il volto registrati nel dispositivo e, dove il dispositivo lo permette,
+  // anche con il suo codice di sblocco. Il PIN dell'app funziona sempre.
+  var bioPronto = 0;  // dopo il PIN giusto, per 2 minuti il tasto chiede subito l'impronta
+  function nomeBio() {
+    var ua = navigator.userAgent;
+    if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'Face ID / Touch ID';
+    if (/Windows/.test(ua)) return 'Windows Hello';
+    if (/Macintosh/.test(ua)) return 'Touch ID';
+    return 'impronta';
+  }
+  function bioDisponibile() {
+    if (!window.PublicKeyCredential || !PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable || !crypto.subtle || !window.isSecureContext) return Promise.resolve(false);
+    return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; });
+  }
+  function bioAttivo() {
+    try {
+      var b = JSON.parse(localStorage.getItem('vp_bio') || 'null');
+      return b && b.id && sess && sess.chiave && b.sigla === sess.sigla && b.dispositivo === sess.dispositivo ? b : null;
+    } catch (e) { return null; }
+  }
+  function b64u(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function daB64u(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+  // firma ECDSA in formato DER (30 .. 02 len r 02 len s) -> r||s da 32+32 byte, come la vuole WebCrypto
+  function derARaw(der) {
+    if (der[0] !== 0x30) throw new Error('firma non valida');
+    var i = 2 + (der[1] & 0x80 ? der[1] & 0x7f : 0), out = new Uint8Array(64);
+    for (var n = 0; n < 2; n++) {
+      if (der[i] !== 0x02) throw new Error('firma non valida');
+      var len = der[i + 1], v = der.slice(i + 2, i + 2 + len);
+      if (!len || v.length !== len) throw new Error('firma non valida');
+      while (v.length > 32 && v[0] === 0) v = v.slice(1);
+      if (v.length > 32) throw new Error('firma non valida');
+      out.set(v, n * 32 + 32 - v.length);
+      i += 2 + len;
+    }
+    return out;
+  }
+  function attivaBio() {
+    return navigator.credentials.create({ publicKey: {
+      rp: { name: 'Interventi esterni Gasparato' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: (sess.sigla + ' ' + (sess.nome || '')).trim().slice(0, 60), displayName: (sess.nome || sess.sigla) + ' - Interventi Gasparato' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged', requireResidentKey: false },
+      attestation: 'none', timeout: 120000
+    } }).then(function (c) {
+      if (!c || !c.rawId) throw new Error('nessuna chiave');
+      var r = c.response, pk = '', alg = 0;
+      try {
+        alg = r.getPublicKeyAlgorithm ? r.getPublicKeyAlgorithm() : 0;
+        var k = r.getPublicKey ? r.getPublicKey() : null;
+        if (k && (alg === -7 || alg === -257)) pk = b64u(k);
+      } catch (e) { pk = ''; }
+      var b = { sigla: sess.sigla, dispositivo: sess.dispositivo, id: b64u(c.rawId), pk: pk, alg: pk ? alg : 0, creato: new Date().toISOString() };
+      localStorage.setItem('vp_bio', JSON.stringify(b));
+      return b;
+    });
+  }
+  function verificaBio() {
+    var b = bioAttivo();
+    if (!b) return Promise.reject(new Error('non attivo'));
+    var sfida = crypto.getRandomValues(new Uint8Array(32));
+    return navigator.credentials.get({ publicKey: {
+      challenge: sfida, rpId: location.hostname, userVerification: 'required', timeout: 120000,
+      allowCredentials: [{ type: 'public-key', id: daB64u(b.id), transports: ['internal'] }]
+    } }).then(function (c) {
+      if (!c || b64u(c.rawId) !== b.id) throw new Error('chiave diversa');
+      var r = c.response, ad = new Uint8Array(r.authenticatorData), cd = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
+      if (cd.type !== 'webauthn.get' || cd.challenge !== b64u(sfida) || cd.origin !== location.origin) throw new Error('risposta non valida');
+      if (ad.length < 37 || (ad[32] & 0x05) !== 0x05) throw new Error('impronta non verificata');  // presenza + verifica dell'utente
+      return crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)).then(function (h) {
+        if (b64u(h) !== b64u(ad.slice(0, 32))) throw new Error('sito diverso');
+        if (!b.pk) return true;
+        return crypto.subtle.digest('SHA-256', r.clientDataJSON).then(function (hc) {
+          var firmati = new Uint8Array(ad.length + 32); firmati.set(ad); firmati.set(new Uint8Array(hc), ad.length);
+          var rsa = b.alg === -257;
+          return crypto.subtle.importKey('spki', daB64u(b.pk), rsa ? { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' } : { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']).then(function (k) {
+            return crypto.subtle.verify(rsa ? { name: 'RSASSA-PKCS1-v1_5' } : { name: 'ECDSA', hash: 'SHA-256' }, k, rsa ? r.signature : derARaw(new Uint8Array(r.signature)), firmati);
+          });
+        });
+      }).then(function (ok) { if (!ok) throw new Error('firma non valida'); return true; });
+    });
+  }
+  // chiede al gestore delle passkey (Google, Apple, Windows) di togliere la chiave non più usata
+  function dimenticaChiaveBio(b) {
+    try {
+      if (b && b.id && window.PublicKeyCredential && PublicKeyCredential.signalUnknownCredential)
+        PublicKeyCredential.signalUnknownCredential({ rpId: location.hostname, credentialId: b.id }).catch(function () {});
+    } catch (e) { /* non supportato: pazienza */ }
+  }
+  function disegnaBio() {
+    var nome = nomeBio(), b = bioAttivo();
+    $('iBioTitolo').textContent = 'Sblocco con ' + nome;
+    $('iErrore').textContent = ''; $('iBioPin').hidden = true; $('iPin').value = '';
+    $('iBioNota').textContent = 'Da sapere: funziona con le impronte (o il volto) registrate nel dispositivo e, se il dispositivo lo permette, anche con il suo codice di sblocco. ' +
+      'Chi conosce il codice di sblocco del dispositivo può quindi aprire anche l\'app: non darlo ad altri. Il PIN dell\'app funziona sempre.';
+    if (b) {
+      $('iBioStato').innerHTML = '<b>Attivo</b> su questo dispositivo dal ' + esc(new Date(b.creato).toLocaleDateString('it-IT')) + '. Quando l\'app si blocca puoi aprirla con ' + esc(nome) + ' oppure col PIN.';
+      $('btnBio').hidden = false; $('btnBio').classList.remove('primario'); $('btnBio').textContent = 'Disattiva sblocco con ' + nome;
+      return;
+    }
+    $('btnBio').hidden = true; $('btnBio').classList.add('primario');
+    $('iBioStato').textContent = 'Controllo se questo dispositivo lo permette...';
+    bioDisponibile().then(function (si) {
+      if (bioAttivo() || vistaAttuale() !== 'impostazioni' || !$('iBioPin').hidden) return;
+      if (!si) { $('iBioStato').textContent = 'Su questo dispositivo o con questo browser non è disponibile: continua a usare il PIN.'; $('iBioNota').textContent = ''; return; }
+      $('iBioStato').textContent = 'Non attivo. Se lo attivi, quando l\'app si blocca puoi aprirla con ' + nome + ' invece di scrivere il PIN.';
+      $('btnBio').hidden = false;
+      $('btnBio').textContent = bioPronto > Date.now() ? 'Tocca qui e conferma con ' + nome : 'Attiva sblocco con ' + nome;
+    });
+  }
+  $('btnBio').onclick = function () {
+    $('iErrore').textContent = '';
+    var b = bioAttivo();
+    if (b) {
+      if (!confirm('Disattivare lo sblocco con ' + nomeBio() + '? Per aprire l\'app servirà di nuovo il PIN.')) return;
+      localStorage.removeItem('vp_bio'); dimenticaChiaveBio(b);
+      toast('Sblocco con ' + nomeBio() + ' disattivato'); disegnaBio();
+      return;
+    }
+    // primo passo: il PIN dell'app, per essere sicuri che sia il tecnico
+    if (bioPronto < Date.now()) {
+      $('btnBio').hidden = true; $('iBioPin').hidden = false; $('iPin').value = ''; $('iPin').focus();
+      return;
+    }
+    // secondo passo: l'impronta, chiesta subito dentro il tocco (l'iPhone lo pretende)
+    var btn = this; btn.disabled = true;
+    attivaBio().then(function () {
+      bioPronto = 0; toast('Sblocco con ' + nomeBio() + ' attivato', 4000); disegnaBio();
+    }).catch(function (e) {
+      $('iErrore').textContent = e && e.name === 'NotAllowedError' ? 'Annullato o tempo scaduto: tocca di nuovo il tasto per riprovare.'
+        : 'Non è stato possibile attivarlo su questo dispositivo (' + (e && (e.name || e.message) || 'errore') + '). Continua a usare il PIN.';
+    }).finally(function () { btn.disabled = false; });
+  };
+  function controllaPinBio() {
+    var pin = $('iPin').value.trim();
+    if (!pin || !sess) return;
+    $('btnBioPin').disabled = true; $('iErrore').textContent = '';
+    hashPinLocale(pin, sess.pinSale).then(function (h) {
+      if (!sess) return;
+      if (h === sess.pinHash) {
+        localStorage.removeItem('vp_errpin'); bioPronto = Date.now() + 120000;
+        $('iPin').value = ''; $('iBioPin').hidden = true; $('btnBio').hidden = false;
+        $('btnBio').textContent = 'Tocca qui e conferma con ' + nomeBio();
+        return;
+      }
+      // i PIN sbagliati contano come nella schermata di blocco
+      var n = Number(localStorage.getItem('vp_errpin') || 0) + 1;
+      localStorage.setItem('vp_errpin', String(n));
+      if (n >= MAX_ERR_PIN) { cancellaTutto('Troppi PIN sbagliati: per sicurezza i dati sono stati cancellati da questo dispositivo. Chiedi un nuovo codice all\'ufficio.', CONSERVA_DOPO_PIN); return; }
+      $('iPin').value = '';
+      $('iErrore').textContent = 'PIN sbagliato. Tentativi rimasti: ' + (MAX_ERR_PIN - n) + (MAX_ERR_PIN - n <= 3 ? ' (poi i dati vengono cancellati)' : '');
+    }).finally(function () { $('btnBioPin').disabled = false; });
+  }
+  // blocco subito (anche dopo aver chiuso e riaperto l'app resta bloccata)
+  $('btnBloccaOra').onclick = function () {
+    if (!sess || !sess.pinHash) return;
+    localStorage.setItem('vp_attivita', '0');
+    blocca();
+  };
+  $('btnBioPin').onclick = controllaPinBio;
+  $('iPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') controllaPinBio(); });
+
+  /* ---------------- avvio ---------------- */
+  $('btnIndietro').onclick = function () { history.back(); };
+  $('statoRete').onclick = function () { sincronizza(true); };
+  window.addEventListener('online', function () { aggiornaStato(); sincronizza(false); });
+  window.addEventListener('offline', aggiornaStato);
+  setInterval(function () { if (coda.some(function (c) { return !c.errore; })) sincronizza(false); }, 120000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) sincronizza(false); else caricaBozze(); });
+  // VERSIONE DI PROVA: niente copia offline (non deve toccare quella dell'app vera)
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+  caricaLocale().then(function () {
+    if (sess && !sess.chiave) { localStorage.removeItem('vp_sess'); sess = null; }
+    if (sess) { avviaSezione(); aggiornaStato(); controllaBlocco(); sincronizza(false); }
+    else { pila = ['login']; mostra('login'); aggiornaStato(); }
+  });
+})();

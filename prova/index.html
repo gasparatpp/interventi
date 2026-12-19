@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; frame-src 'self' blob:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#1c3d5a">
+<title>PROVA - Interventi esterni Gasparato</title>
+<link rel="icon" href="icona-192.png">
+<link rel="apple-touch-icon" href="icona-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="banner-prova">VERSIONE DI PROVA 1.22 · non installarla · i rapporti fatti qui sono veri</div>
+<header id="barra">
+  <button id="btnIndietro" class="icona" aria-label="Indietro" hidden>&#8592;</button>
+  <h1 id="titolo">Interventi esterni Gasparato</h1>
+  <button id="statoRete" class="stato" title="Sincronizza ora"></button>
+</header>
+
+<main>
+  <!-- ATTIVAZIONE (una volta per telefono) -->
+  <section id="v-login" class="vista">
+    <div class="scheda">
+      <h2>Attiva questo dispositivo</h2>
+      <p class="info">Serve una sola volta. Il codice di attivazione te lo dà l'ufficio: vale 3 giorni e si può usare una volta sola.</p>
+      <label>Codice di attivazione <input id="lCodice" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
+      <label>Il tuo PIN <input id="lPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other"></label>
+      <label>Nome di questo dispositivo <input id="lNomeDisp" maxlength="50" autocomplete="off" placeholder="es. Telefono Samsung Galaxy S"></label>
+      <details id="lAvanzate"><summary>Indirizzo del server</summary>
+        <label>URL app web Google <input id="lServer" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off"></label>
+      </details>
+      <button id="btnLogin" class="primario">Attiva</button>
+      <p id="lErrore" class="errore"></p>
+    </div>
+  </section>
+
+  <!-- SCELTA SEZIONE -->
+  <section id="v-scelta" class="vista">
+    <p class="saluto">Quale sezione vuoi aprire?</p>
+    <button class="grande settore-p logo" data-settore="P"><img src="logo-penta.png" alt="Volvo Penta" class="logo-p"></button>
+    <button class="grande settore-t logo" data-settore="T"><img src="logo-trucks.png" alt="Volvo Trucks" class="logo-t"><span class="sotto-logo">TRUCKS</span></button>
+    <label class="check"><input id="scRicorda" type="checkbox"> Apri sempre la sezione che scelgo (si può cambiare dalla pagina iniziale)</label>
+  </section>
+
+  <!-- HOME -->
+  <section id="v-home" class="vista">
+    <p class="saluto">Ciao <b id="hNome"></b> · <span id="hSettore" class="settore-nome"></span></p>
+    <div id="hCoda" class="avviso" hidden></div>
+    <button class="grande primario" data-vai="nuovo">+ Nuovo intervento</button>
+    <button class="grande" data-vai="storico">Storico e ricerca</button>
+    <button class="grande" data-vai="promemoria">Promemoria <span id="hNumProm" class="badge" hidden></span></button>
+    <div id="hBozze" hidden>
+      <h3>Interventi non finiti</h3>
+      <div id="hBozzeLista" class="lista"></div>
+    </div>
+    <h3>Promemoria in scadenza</h3>
+    <div id="hScadenze" class="lista"></div>
+    <h3>Ultimi interventi</h3>
+    <div id="hUltimi" class="lista"></div>
+    <button id="btnCambiaSettore" class="grande cambia"></button>
+    <p class="piccolo"><button id="btnImpostazioni" class="link">Impostazioni (firma e impronta)</button> · <button id="btnScelta" class="link">Sezione preferita</button> · <button id="btnEsci" class="link">Disattiva questo telefono</button> · <span id="hVersione"></span></p>
+  </section>
+
+  <!-- NUOVO INTERVENTO -->
+  <section id="v-nuovo" class="vista">
+    <div class="scheda">
+      <div class="riga2">
+        <label>Commessa (definitiva al salvataggio) <input id="nCommessa" readonly></label>
+        <label>Data <input id="nData" type="date"></label>
+      </div>
+      <div id="nRevisione" class="avviso-simili" hidden></div>
+      <div id="nProvvisorio" class="avviso-simili" hidden><b>Numero provvisorio.</b> Questo dispositivo non ha numeri riservati liberi (servono internet e un aggiornamento). Il numero potrebbe cambiare all'invio: se puoi, collegati prima di dare il PDF al cliente.</div>
+      <label><span data-et="chiaveLunga">Matricola motore</span> *
+        <input id="nMatricola" autocapitalize="characters" autocomplete="off">
+      </label>
+      <div id="nInfoMotore" class="info" hidden></div>
+      <label><span data-et="tipo">Tipo motore</span> <input id="nTipo" autocapitalize="characters" autocomplete="off"></label>
+      <label><span data-et="mis">Ore motore</span> <input id="nOre" type="number" inputmode="numeric" min="0"></label>
+      <div id="nAvvisoOre" class="avviso-simili" hidden></div>
+      <label>Cliente (ragione sociale) <input id="nCliente" autocomplete="off"></label>
+      <div id="nSimili" class="avviso-simili" hidden></div>
+      <label>Indirizzo cliente <input id="nIndirizzo" autocomplete="off"></label>
+    </div>
+
+    <div class="scheda">
+      <label>Lavori eseguiti *
+        <textarea id="nLavori" rows="7" placeholder="Descrivi i lavori, i ricambi usati..."></textarea>
+      </label>
+      <label class="interno">Note interne (NON stampate sul rapporto)
+        <textarea id="nNote" rows="3"></textarea>
+      </label>
+    </div>
+
+    <div class="scheda">
+      <h3>Foto</h3>
+      <div id="nFoto" class="griglia-foto"></div>
+      <div class="riga2">
+        <label class="bottone">Scatta foto<input id="nFotoCam" type="file" accept="image/*" capture="environment" hidden></label>
+        <label class="bottone">Dalla galleria<input id="nFotoGal" type="file" accept="image/*" multiple hidden></label>
+      </div>
+      <label class="check"><input id="nFotoPdf" type="checkbox" checked> Metti le foto anche nel PDF del cliente</label>
+    </div>
+
+    <div class="scheda">
+      <h3>Luogo dell'intervento</h3>
+      <p id="nPosizione" class="info">Posizione non rilevata</p>
+      <button id="btnPosizione">Rileva posizione</button>
+      <label>Descrizione luogo (facoltativa) <input id="nLuogo" placeholder="es. cantiere, cava, località..."></label>
+    </div>
+
+    <div class="scheda">
+      <h3>Firme</h3>
+      <div class="firme">
+        <div><span>Tecnico</span><button id="btnFirmaTec" class="firma-box">Tocca per firmare</button></div>
+        <div><span>Cliente</span><button id="btnFirmaCli" class="firma-box">Tocca per firmare</button></div>
+      </div>
+      <label>Nome di chi firma per il cliente <input id="nFirmatario"></label>
+    </div>
+
+    <p id="nErrore" class="errore"></p>
+    <button id="btnSalva" class="grande primario">Salva e crea rapporto PDF</button>
+    <button id="btnAnnulla" class="grande">Annulla</button>
+  </section>
+
+  <!-- RAPPORTO CREATO / DETTAGLIO -->
+  <section id="v-rapporto" class="vista">
+    <div class="scheda">
+      <h2 id="rTitolo"></h2>
+      <p id="rStato" class="info"></p>
+      <div id="rDettaglio"></div>
+    </div>
+    <div id="rAzioni">
+      <button id="btnCondividi" class="grande primario">Invia PDF (WhatsApp, email...)</button>
+      <button id="btnStampa" class="grande">Stampa</button>
+      <button id="btnScarica" class="grande">Scarica PDF</button>
+    </div>
+    <a id="rLinkPdf" class="grande bottone" target="_blank" rel="noopener" hidden>Apri PDF su Drive</a>
+    <button id="btnAnnullaRifai" class="grande annulla-rifai" hidden>Annulla e rifai questo rapporto</button>
+    <p id="rAnnullaInfo" class="nota-piccola" hidden></p>
+    <button class="grande" data-vai="home">Torna alla home</button>
+  </section>
+
+  <!-- STORICO -->
+  <section id="v-storico" class="vista">
+    <input id="sCerca" type="search" placeholder="Cerca matricola, cliente, commessa, testo...">
+    <div class="schede-tab">
+      <button data-tab="motori" class="attivo" data-et="plurale">Motori</button>
+      <button data-tab="interventi">Interventi</button>
+      <button data-tab="clienti">Clienti</button>
+    </div>
+    <div id="sLista" class="lista"></div>
+  </section>
+
+  <!-- SCHEDA MOTORE -->
+  <section id="v-motore" class="vista">
+    <div class="scheda" id="mDati"></div>
+    <button id="btnNuovoSuMotore" class="grande primario">+ Nuovo intervento su questo motore</button>
+    <h3>Promemoria</h3>
+    <div id="mProm" class="lista"></div>
+    <button id="btnPromSuMotore">+ Aggiungi promemoria</button>
+    <h3>Storico interventi</h3>
+    <div id="mStorico" class="lista"></div>
+  </section>
+
+  <!-- PROMEMORIA -->
+  <section id="v-promemoria" class="vista">
+    <div class="scheda">
+      <h3>Nuovo promemoria</h3>
+      <label><span data-et="chiave">Matricola</span> (vuota = promemoria generale) <input id="pMatricola" autocomplete="off" autocapitalize="characters"></label>
+      <label>Cosa ricordare * <input id="pTesto" placeholder="es. tagliando 500 ore, cambio cinghia..."></label>
+      <div class="riga2">
+        <label>Entro la data <input id="pData" type="date"></label>
+        <label><span id="pOreEt">Oppure a ore motore</span> <input id="pOre" type="number" inputmode="numeric"></label>
+      </div>
+      <button id="btnSalvaProm" class="primario">Aggiungi</button>
+      <p id="pErrore" class="errore"></p>
+    </div>
+    <h3>Promemoria aperti</h3>
+    <div id="pLista" class="lista"></div>
+  </section>
+
+  <!-- IMPOSTAZIONI -->
+  <section id="v-impostazioni" class="vista">
+    <div class="scheda">
+      <h3>La tua firma</h3>
+      <p class="info">Se la salvi, viene messa da sola nei nuovi rapporti. In un singolo rapporto puoi sempre toccarla e firmare di nuovo. Resta solo su questo dispositivo e viene cancellata se il dispositivo viene disattivato o bloccato.</p>
+      <div id="iFirma" class="firma-salvata"></div>
+      <div class="riga2">
+        <button id="btnFirmaSalva" class="primario">Disegna la firma</button>
+        <button id="btnFirmaElimina">Elimina la firma</button>
+      </div>
+    </div>
+    <div class="scheda">
+      <h3 id="iBioTitolo">Sblocco con impronta</h3>
+      <p id="iBioStato"></p>
+      <div id="iBioPin" hidden>
+        <label>Per sicurezza scrivi il PIN dell'app
+          <input id="iPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+        </label>
+        <button id="btnBioPin" class="grande primario">Continua</button>
+      </div>
+      <button id="btnBio" class="grande primario"></button>
+      <p id="iBioNota" class="nota-piccola"></p>
+      <p id="iErrore" class="errore"></p>
+    </div>
+    <button id="btnBloccaOra" class="grande">Blocca l'app adesso</button>
+    <p class="nota-piccola">Per riaprirla servirà il PIN (o l'impronta, se attiva). Utile se lasci il telefono a qualcuno.</p>
+  </section>
+</main>
+
+<!-- BLOCCO CON PIN -->
+<div id="blocco" hidden>
+  <div class="scheda">
+    <h2>App bloccata</h2>
+    <p id="bTesto">Inserisci il tuo PIN</p>
+    <button id="btnSbloccaBio" class="grande primario" hidden>Sblocca con impronta</button>
+    <input id="bPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+    <button id="btnSblocca" class="grande primario">Sblocca</button>
+    <p id="bErrore" class="errore"></p>
+  </div>
+</div>
+
+<!-- FIRMA -->
+<dialog id="dlgFirma">
+  <p id="fTitolo">Firma</p>
+  <canvas id="fCanvas"></canvas>
+  <div class="riga3">
+    <button id="fPulisci">Cancella</button>
+    <button id="fAnnulla">Annulla</button>
+    <button id="fOk" class="primario">Conferma</button>
+  </div>
+</dialog>
+
+<datalist id="dlMatricole"></datalist>
+<datalist id="dlTipi"></datalist>
+<datalist id="dlClienti"></datalist>
+<div id="toast" hidden></div>
+<iframe id="frameStampa" hidden title="stampa"></iframe>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js" integrity="sha384-en/ztfPSRkGfME4KIm05joYXynqzUgbsG5nMrj/xEFAHXkeZfO3yMK8QQ+mP7p1/" crossorigin="anonymous"></script>
+<script src="app.js"></script>
+</body>
+</html>

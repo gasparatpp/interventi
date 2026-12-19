@@ -1,0 +1,127 @@
+[hidden] { display: none !important; }
+:root {
+  --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
+  --grigio: #6b7685; --bordo: #d6dbe2; --rosso: #b3261e; --verde: #2e7d32; --interno: #fff6dc;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--sfondo); color: var(--testo);
+  font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px;
+  background: var(--blu); color: #fff; padding: 10px 12px; padding-top: max(10px, env(safe-area-inset-top)); }
+header h1 { flex: 1; font-size: 18px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header .icona { background: none; border: 0; color: #fff; font-size: 24px; padding: 0 6px; min-height: 0; }
+.stato { border: 0; border-radius: 14px; padding: 4px 10px; font-size: 13px; min-height: 0; background: #ffffff22; color: #fff; }
+.stato.offline { background: var(--giallo); color: #222; }
+main { max-width: 760px; margin: 0 auto; padding: 12px 12px 40px; }
+.vista { display: none; }
+.vista.attiva { display: block; }
+.scheda { background: #fff; border: 1px solid var(--bordo); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+h2 { font-size: 20px; margin: 0 0 10px; } h3 { font-size: 16px; margin: 16px 0 8px; }
+.scheda h3 { margin-top: 0; }
+label { display: block; font-size: 14px; color: var(--grigio); margin-bottom: 10px; }
+input, textarea, select { display: block; width: 100%; margin-top: 4px; font: inherit; color: var(--testo);
+  border: 1px solid var(--bordo); border-radius: 8px; padding: 10px; background: #fff; }
+input[readonly] { background: #eef1f5; font-weight: 600; }
+textarea { resize: vertical; }
+label.interno { background: var(--interno); padding: 8px; border-radius: 8px; color: #6d5400; }
+label.check { display: flex; align-items: center; gap: 8px; color: var(--testo); }
+label.check input { width: auto; margin: 0; }
+button, .bottone { display: inline-flex; align-items: center; justify-content: center; min-height: 44px;
+  font: inherit; font-weight: 600; border: 1px solid var(--bordo); border-radius: 8px; background: #fff;
+  color: var(--blu); padding: 8px 14px; cursor: pointer; text-decoration: none; text-align: center; }
+button.primario { background: var(--blu); color: #fff; border-color: var(--blu); }
+button:disabled { opacity: .5; }
+.grande { display: flex; width: 100%; min-height: 52px; margin-bottom: 10px; font-size: 17px; }
+.link { border: 0; background: none; padding: 0; min-height: 0; color: var(--blu2); font-weight: 400; text-decoration: underline; }
+.riga2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.riga3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.errore { color: var(--rosso); font-weight: 600; min-height: 1em; }
+.info { background: #eaf1f8; border-radius: 8px; padding: 8px 10px; font-size: 14px; color: var(--blu); margin: 0 0 10px; }
+.avviso { background: var(--giallo); border-radius: 8px; padding: 10px; margin-bottom: 10px; font-weight: 600; }
+.saluto { font-size: 18px; margin: 4px 0 12px; }
+.piccolo { font-size: 13px; color: var(--grigio); text-align: center; margin-top: 24px; }
+.badge { background: var(--rosso); color: #fff; border-radius: 10px; padding: 0 8px; margin-left: 8px; font-size: 13px; }
+.lista { display: flex; flex-direction: column; gap: 8px; }
+.voce { background: #fff; border: 1px solid var(--bordo); border-radius: 10px; padding: 10px 12px; text-align: left;
+  display: block; width: 100%; font-weight: 400; color: var(--testo); }
+.voce b { color: var(--blu); }
+.voce .sub { color: var(--grigio); font-size: 14px; }
+.voce .testo { white-space: pre-wrap; margin-top: 6px; }
+.voce.scaduto { border-left: 5px solid var(--rosso); }
+.voce.vicino { border-left: 5px solid var(--giallo); }
+.voce .azioni { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+.voce .azioni button, .voce .azioni a { min-height: 36px; padding: 4px 10px; font-size: 14px; }
+.vuoto { color: var(--grigio); font-style: italic; }
+.etichetta { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; background: var(--giallo); color: #222; margin-left: 6px; }
+.nota-interna { background: var(--interno); border-radius: 6px; padding: 6px 8px; margin-top: 6px; white-space: pre-wrap; font-size: 14px; }
+.griglia-foto { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.griglia-foto div { position: relative; }
+.griglia-foto img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; display: block; }
+.griglia-foto button { position: absolute; top: 4px; right: 4px; min-height: 0; width: 28px; height: 28px; padding: 0;
+  border-radius: 14px; background: #000a; color: #fff; border: 0; }
+.firme { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.firme span { font-size: 14px; color: var(--grigio); }
+.firma-box { width: 100%; height: 90px; margin-top: 4px; border-style: dashed; font-weight: 400; color: var(--grigio); padding: 4px; }
+.firma-box img { max-width: 100%; max-height: 80px; }
+.schede-tab { display: flex; gap: 6px; margin: 10px 0; }
+.schede-tab button { flex: 1; }
+.schede-tab button.attivo { background: var(--blu); color: #fff; }
+#sCerca { font-size: 17px; }
+dialog { border: 0; border-radius: 12px; padding: 12px; width: min(96vw, 720px); }
+dialog::backdrop { background: #0008; }
+#fCanvas { width: 100%; height: 45vh; max-height: 320px; border: 1px solid var(--bordo); border-radius: 8px; touch-action: none; background: #fff; display: block; margin-bottom: 10px; }
+#fTitolo { margin: 0 0 8px; font-weight: 600; }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: #222; color: #fff;
+  padding: 10px 16px; border-radius: 20px; z-index: 20; max-width: 90vw; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
+dt { color: var(--grigio); } dd { margin: 0; white-space: pre-wrap; }
+#blocco { position: fixed; inset: 0; z-index: 50; background: var(--blu); display: flex; align-items: center; justify-content: center; padding: 20px; }
+#blocco .scheda { width: min(420px, 100%); }
+#blocco input { font-size: 24px; text-align: center; letter-spacing: 6px; margin-bottom: 12px; }
+
+/* sezioni Volvo Penta / Volvo Trucks */
+body.trucks header { background: #3b4a3f; }
+body.trucks button.primario { background: #3b4a3f; border-color: #3b4a3f; }
+body.trucks .voce b { color: #3b4a3f; }
+.settore-nome { font-weight: 700; color: var(--blu); }
+body.trucks .settore-nome { color: #3b4a3f; }
+#v-scelta .grande { min-height: 90px; flex-direction: column; font-size: 20px; }
+#v-scelta small { font-weight: 400; font-size: 14px; opacity: .85; }
+#v-scelta .logo { min-height: 130px; background: #fff; color: #1d2430; border: 2px solid #c9d1db; border-bottom-width: 8px; gap: 8px; }
+#v-scelta .settore-p { border-bottom-color: var(--blu); }
+#v-scelta .settore-t { border-bottom-color: #3b4a3f; }
+#v-scelta .logo img { display: block; height: auto; max-width: 80%; }
+#v-scelta .logo-p { width: 190px; }
+#v-scelta .logo-t { width: 240px; }
+#v-scelta .sotto-logo { font-family: Georgia, 'Times New Roman', serif; font-weight: 700; font-size: 15px; letter-spacing: 10px; margin-right: -10px; }
+#v-scelta .logo:active { background: #eef2f6; }
+.grande.cambia { margin-top: 18px; color: var(--grigio); font-weight: 600; }
+/* PIN nascosto senza campo password: così Chrome e Samsung non propongono di salvarlo né lo compilano da soli */
+.pin { -webkit-text-security: disc; text-security: disc; letter-spacing: 4px; }
+
+/* suggerimenti sotto i campi (al massimo 3) */
+.sugg { border: 1px solid var(--bordo); border-radius: 8px; background: #fff; margin: -6px 0 10px; overflow: hidden; box-shadow: 0 2px 6px #0000001a; }
+.sugg button { display: block; width: 100%; min-height: 44px; border: 0; border-bottom: 1px solid var(--bordo); border-radius: 0;
+  text-align: left; padding: 8px 10px; font-weight: 600; color: var(--testo); background: #fff; }
+.sugg button:last-child { border-bottom: 0; }
+.sugg button small { display: block; font-weight: 400; color: var(--grigio); font-size: 13px; }
+.avviso-simili { background: #fff4e0; border: 1px solid var(--giallo); border-radius: 8px; padding: 8px 10px; margin: -4px 0 10px; font-size: 14px; }
+.avviso-simili .azioni { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.avviso-simili button { min-height: 40px; font-size: 14px; text-align: left; justify-content: flex-start; }
+
+/* annulla e rifai */
+.etichetta.annullato { background: var(--rosso); color: #fff; }
+.voce.annullato { opacity: .65; }
+.voce.annullato b { text-decoration: line-through; }
+.info.annullato { background: #fdecea; color: var(--rosso); font-weight: 600; }
+.annulla-rifai { color: var(--rosso); border-color: var(--rosso); }
+.nota-piccola { font-size: 13px; color: var(--grigio); margin: -4px 0 12px; text-align: center; }
+
+/* impostazioni: firma salvata */
+.firma-salvata { border: 1px dashed var(--bordo); border-radius: 8px; padding: 8px; margin-bottom: 10px; text-align: center; background: #fff; }
+.firma-salvata img { max-width: 100%; max-height: 120px; display: block; margin: 0 auto 4px; }
+.firma-salvata small { color: var(--grigio); font-size: 13px; }
+#btnSbloccaBio { margin-bottom: 14px; }
+
+/* solo versione di prova */
+.banner-prova { background: #b3261e; color: #fff; text-align: center; font-weight: 700; font-size: 13px; padding: 4px 8px; }

@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.21';
+  var VERSIONE = '1.22';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -206,8 +206,11 @@
   }
 
   function caricaLocale() {
-    return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda')]).then(function (r) {
+    var chiaveFirma = sess && sess.sigla ? 'firma:' + sess.sigla : '';
+    return Promise.all([idb.get('kv', 'dati'), idb.all('rapporti'), idb.all('coda'),
+      chiaveFirma ? idb.get('kv', chiaveFirma).catch(function () { return null; }) : null]).then(function (r) {
       cacheSugg = {};
+      firmaSalvata = r[3] && imgFirma(r[3].img) ? r[3] : null;  // una firma "da eliminare" non ha immagine
       var a = r[0];
       // archivio della versione 1.2 (solo Volvo Penta): lo sposto nella sezione P
       if (a && !a.P) a = { clienti: a.clienti || [], minutiPin: a.minutiPin, aggiornato: a.aggiornato,
@@ -265,14 +268,18 @@
     return passo().then(function () {
       return caricaBozze();
     }).then(function () {
-      return api('sincronizza', {}, 60);
+      return inviaFirma();
+    }).then(function () {
+      return idb.get('kv', 'firma:' + sess.sigla).catch(function () { return null; });
+    }).then(function (f) {
+      return api('sincronizza', { firmaAgg: f && f.agg || '' }, 60);
     }).then(function (r) {
       if (!r.ok) throw new Error(r.errore);
       archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
         P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
         T: mappaTrucks(r.trucks), bozze: r.bozze || [], supervisore: !!r.supervisore, numeri: r.numeri || null };
       vistaSettore();
-      return idb.put('kv', archivio, 'dati').then(pulisciRapporti).then(controllaBozze);
+      return idb.put('kv', archivio, 'dati').then(function () { return riceviFirma(r.firma); }).then(pulisciRapporti).then(controllaBozze);
     }).then(function () {
       if (errore) toast('Non inviato: ' + errore, 7000);
       else if (manuale) toast('Dati aggiornati');
@@ -371,10 +378,11 @@
   });
   $('btnCambiaSettore').onclick = function () { scegliSettore(S() === 'T' ? 'P' : 'T'); };
   $('btnScelta').onclick = apriScelta;
+  $('btnImpostazioni').onclick = function () { vai('impostazioni'); };
 
   /* ---------------- navigazione ---------------- */
   var pila = [];
-  var TITOLI = { login: 'Interventi esterni Gasparato', scelta: 'Interventi esterni Gasparato', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria' };
+  var TITOLI = { login: 'Interventi esterni Gasparato', scelta: 'Interventi esterni Gasparato', nuovo: 'Nuovo intervento', rapporto: 'Rapporto', storico: 'Storico', promemoria: 'Promemoria', impostazioni: 'Impostazioni' };
   function vai(v, sostituisci) {
     if (!sostituisci && pila[pila.length - 1] !== v) { pila.push(v); history.pushState({ v: v }, ''); }
     else if (sostituisci) pila[pila.length - 1] = v;
@@ -391,6 +399,8 @@
     $('btnIndietro').hidden = v === 'home' || v === 'login' || (v === 'scelta' && pila.length < 2);
     window.scrollTo(0, 0);
     aggiornaVista();
+    // la parte impronta si ridisegna solo entrando (una sincronizzazione non deve chiudere il campo PIN mentre si scrive)
+    if (v === 'impostazioni') disegnaBio();
   }
   function indietro() {
     if (pila.length > 1) { pila.pop(); mostra(pila[pila.length - 1]); } else { pila = ['home']; mostra('home'); }
@@ -407,6 +417,7 @@
     if (v === 'storico') disegnaStorico();
     if (v === 'motore') disegnaMotore();
     if (v === 'promemoria') disegnaPromemoria();
+    if (v === 'impostazioni') disegnaFirmaSalvata();
   }
   // gli elenchi per i suggerimenti si ricalcolano solo quando arrivano dati nuovi, non a ogni lettera
   var cacheSugg = {};
@@ -627,20 +638,24 @@
     bloccata = true;
     if ($('dlgFirma').open) $('dlgFirma').close();
     $('blocco').hidden = false; $('bPin').value = ''; $('bErrore').textContent = '';
-    var n = Number(localStorage.getItem('vp_errpin') || 0);
-    $('bTesto').textContent = 'Ciao ' + (sess.nome || '') + ', inserisci il tuo PIN' + (n ? ' (tentativi rimasti: ' + (MAX_ERR_PIN - n) + ')' : '');
-    setTimeout(function () { $('bPin').focus(); }, 100);
+    var n = Number(localStorage.getItem('vp_errpin') || 0), bio = bioAttivo();
+    $('bTesto').textContent = 'Ciao ' + (sess.nome || '') + ', ' + (bio ? 'sblocca con ' + nomeBio() + ' oppure scrivi il tuo PIN' : 'inserisci il tuo PIN') +
+      (n ? ' (tentativi PIN rimasti: ' + (MAX_ERR_PIN - n) + ')' : '');
+    $('btnSbloccaBio').hidden = !bio; $('btnSbloccaBio').textContent = 'Sblocca con ' + nomeBio();
+    $('btnSblocca').classList.toggle('primario', !bio);
+    // con l'impronta attiva non apro la tastiera: si tocca il tasto grande
+    if (!bio) setTimeout(function () { $('bPin').focus(); }, 100);
+  }
+  function sbloccaOk() {
+    localStorage.removeItem('vp_errpin');
+    bloccata = false; $('blocco').hidden = true; segnaAttivita();
   }
   function sblocca() {
     var pin = $('bPin').value.trim();
     if (!pin) return;
     $('btnSblocca').disabled = true;
     hashPinLocale(pin, sess.pinSale).then(function (h) {
-      if (h === sess.pinHash) {
-        localStorage.removeItem('vp_errpin');
-        bloccata = false; $('blocco').hidden = true; segnaAttivita();
-        return;
-      }
+      if (h === sess.pinHash) { sbloccaOk(); return; }
       var n = Number(localStorage.getItem('vp_errpin') || 0) + 1;
       localStorage.setItem('vp_errpin', String(n));
       if (n >= MAX_ERR_PIN) { cancellaTutto('Troppi PIN sbagliati: per sicurezza i dati sono stati cancellati da questo dispositivo. Chiedi un nuovo codice all\'ufficio.', CONSERVA_DOPO_PIN); return; }
@@ -649,6 +664,13 @@
     }).finally(function () { $('btnSblocca').disabled = false; });
   }
   $('btnSblocca').onclick = sblocca;
+  // l'impronta si chiede subito dentro il tocco (l'iPhone lo pretende); se non va resta il PIN
+  $('btnSbloccaBio').onclick = function () {
+    var btn = this; btn.disabled = true; $('bErrore').textContent = '';
+    verificaBio().then(function () { if (bloccata && sess) sbloccaOk(); }).catch(function (e) {
+      $('bErrore').textContent = (e && e.name === 'NotAllowedError' ? 'Annullato o non riconosciuto' : 'Sblocco con ' + nomeBio() + ' non riuscito') + ': riprova oppure scrivi il PIN';
+    }).finally(function () { btn.disabled = false; });
+  };
   $('bPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') sblocca(); });
   ['pointerdown', 'keydown', 'input'].forEach(function (ev) { document.addEventListener(ev, segnaAttivita, true); });
   setInterval(controllaBlocco, 20000);
@@ -700,8 +722,10 @@
     sess = null; bloccata = false;
     var prima = conserva && chi ? Promise.resolve(salvaSubito()).catch(function () {}).then(function () { return conservaNonInviati(chi); }) : Promise.resolve(0);
     return prima.then(function (n) {
-      ['vp_sess', 'vp_errpin', 'vp_attivita'].forEach(function (k) { localStorage.removeItem(k); });
-      Object.keys(localStorage).forEach(function (k) { if (k.indexOf('vp_num_') === 0) localStorage.removeItem(k); });
+      var bio = null; try { bio = JSON.parse(localStorage.getItem('vp_bio') || 'null'); } catch (e) { /* niente */ }
+      ['vp_sess', 'vp_errpin', 'vp_attivita', 'vp_bio'].forEach(function (k) { localStorage.removeItem(k); });
+      Object.keys(localStorage).forEach(function (k) { if (k.indexOf('vp_num_') === 0 || k.indexOf('vp_firma_chiesta_') === 0) localStorage.removeItem(k); });
+      dimenticaChiaveBio(bio); firmaSalvata = null; bioPronto = 0;
       dati = { clienti: [], motori: [], interventi: [], promemoria: [] }; archivio = archivioVuoto(); rapportiLocali = []; rapportiTutti = []; coda = []; form = null;
       localStorage.removeItem('vp_pref'); settore = '';
       // il lavoro tenuto da parte ("tenuti") non si cancella mai da qui
@@ -819,7 +843,7 @@
   }
   function formVuoto() {
     return { data: oggi(), matricola: '', tipoMotore: '', oreMotore: '', cliente: '', indirizzoCliente: '', lavori: '', noteInterne: '',
-      foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: '', firmaCliente: '', firmatario: '', id: nuovoId(), settore: S() };
+      foto: [], fotoNelPdf: true, lat: '', lon: '', precisione: '', luogo: '', firmaTecnico: firmaSalvata ? firmaSalvata.img : '', firmaCliente: '', firmatario: '', id: nuovoId(), settore: S() };
   }
   // ogni "Nuovo intervento" parte vuoto: quelli lasciati a metà restano tra gli "Interventi non finiti"
   function salvaSubito() {
@@ -1128,7 +1152,7 @@
   var ctxF, disegnando = false, haTratti = false;
   function apriFirma(chi) {
     firmaChi = chi;
-    $('fTitolo').textContent = chi === 'tecnico' ? 'Firma del tecnico' : 'Firma del cliente';
+    $('fTitolo').textContent = chi === 'salvata' ? 'La tua firma (verrà salvata)' : chi === 'tecnico' ? 'Firma del tecnico' : 'Firma del cliente';
     $('dlgFirma').showModal();
     var c = $('fCanvas'), r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
     c.width = r.width * dpr; c.height = r.height * dpr;
@@ -1154,14 +1178,29 @@
       var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, 0, 0, c.width, c.height);
       img = c.toDataURL('image/jpeg', 0.85);
     }
-    if (firmaChi === 'tecnico') form.firmaTecnico = img; else form.firmaCliente = img;
-    $('dlgFirma').close(); disegnaFirme(); salvaBozza();
+    var chi = firmaChi;
+    $('dlgFirma').close();
+    if (chi === 'salvata') {
+      if (!img) { toast('Firma vuota: non salvata'); return; }
+      salvaFirmaTecnico(img).then(function () { toast('Firma salvata: verrà messa da sola nei nuovi rapporti, anche sugli altri tuoi dispositivi', 4500); disegnaFirmaSalvata(); });
+      return;
+    }
+    if (!form) return;
+    if (chi === 'tecnico') form.firmaTecnico = img; else form.firmaCliente = img;
+    disegnaFirme(); salvaBozza();
+    // la prima volta che il tecnico firma, chiedo una sola volta se vuole salvarla
+    if (chi === 'tecnico' && img && !firmaSalvata && sess && !localStorage.getItem('vp_firma_chiesta_' + sess.sigla)) {
+      localStorage.setItem('vp_firma_chiesta_' + sess.sigla, '1');
+      if (confirm('Vuoi salvare questa firma? Così viene messa da sola nei prossimi rapporti, anche sugli altri tuoi dispositivi.\n\nPuoi cambiarla o eliminarla quando vuoi da "Impostazioni", in fondo alla pagina iniziale.'))
+        salvaFirmaTecnico(img).then(function () { toast('Firma salvata'); });
+    }
   };
   $('btnFirmaTec').onclick = function () { apriFirma('tecnico'); };
   $('btnFirmaCli').onclick = function () { apriFirma('cliente'); };
   function disegnaFirme() {
-    $('btnFirmaTec').innerHTML = form.firmaTecnico ? '<img src="' + form.firmaTecnico + '" alt="firma tecnico">' : 'Tocca per firmare';
-    $('btnFirmaCli').innerHTML = form.firmaCliente ? '<img src="' + form.firmaCliente + '" alt="firma cliente">' : 'Tocca per firmare';
+    var ft = imgFirma(form.firmaTecnico), fc = imgFirma(form.firmaCliente);
+    $('btnFirmaTec').innerHTML = ft ? '<img src="' + ft + '" alt="firma tecnico">' : 'Tocca per firmare';
+    $('btnFirmaCli').innerHTML = fc ? '<img src="' + fc + '" alt="firma cliente">' : 'Tocca per firmare';
   }
 
   $('btnAnnulla').onclick = function () {
@@ -1589,6 +1628,234 @@
     var op = inCoda ? idb.del('coda', inCoda.id) : idb.put('coda', { tipo: 'chiudiPromemoria', dati: { id: id, settore: S() }, creato: new Date().toISOString() });
     op.then(caricaLocale).then(function () { aggiornaStato(); aggiornaVista(); sincronizza(false); });
   }
+
+  /* ---------------- impostazioni: firma salvata e sblocco con impronta ---------------- */
+  // La firma del tecnico sta sul dispositivo (chiave firma:<sigla>) e una copia va nella cartella privata
+  // "Firme tecnici" su Drive: così arriva da sola su tutti i dispositivi dello stesso tecnico.
+  // { img, quando, agg = versione arrivata da Google, daInviare = true | 'elimina' finché Google non l'ha ricevuta }
+  var firmaSalvata = null;
+  function imgFirma(s) { return /^data:image\/(jpeg|png);base64,[A-Za-z0-9+\/]+=*$/.test(String(s || '')) ? s : ''; }
+  function ricaricaFirma() {
+    if (!sess) return Promise.resolve();
+    return idb.get('kv', 'firma:' + sess.sigla).then(function (r) { firmaSalvata = r && imgFirma(r.img) ? r : null; }).catch(function () {});
+  }
+  function salvaFirmaTecnico(img) {
+    if (!sess || !sess.sigla) return Promise.resolve();
+    var ora = new Date().toISOString();
+    var rec = imgFirma(img) ? { img: img, quando: ora, daInviare: true } : { img: '', quando: ora, daInviare: 'elimina' };
+    firmaSalvata = rec.img ? rec : null;
+    return idb.put('kv', rec, 'firma:' + sess.sigla).then(function () {
+      // la mando subito; senza campo parte alla prossima sincronizzazione
+      if (navigator.onLine) inviaFirma().then(ricaricaFirma).then(function () { if (vistaAttuale() === 'impostazioni') disegnaFirmaSalvata(); });
+    });
+  }
+  function inviaFirma() {
+    if (!sess) return Promise.resolve();
+    var sigla = sess.sigla, k = 'firma:' + sigla;
+    return idb.get('kv', k).then(function (loc) {
+      if (!loc || !(loc.daInviare || (imgFirma(loc.img) && !loc.agg))) return;
+      var elimina = loc.daInviare === 'elimina';
+      return api('salvaFirma', { img: elimina ? '' : loc.img }, 60).then(function (r) {
+        if (!r || !r.ok) return;  // si riprova alla prossima sincronizzazione
+        return idb.get('kv', k).then(function (cur) {
+          // se intanto è stata cambiata di nuovo, parte al prossimo giro
+          if (!sess || sess.sigla !== sigla || !cur || cur.quando !== loc.quando) return;
+          return elimina ? idb.del('kv', k) : idb.put('kv', { img: cur.img, quando: cur.quando, agg: r.agg }, k);
+        });
+      });
+    }).catch(function () { /* senza campo: riprovo dopo */ });
+  }
+  // firma arrivata da Google con la sincronizzazione (cambiata o eliminata su un altro dispositivo, o dall'ufficio)
+  function riceviFirma(f) {
+    if (!f || !sess) return Promise.resolve();
+    var k = 'firma:' + sess.sigla;
+    return idb.get('kv', k).then(function (loc) {
+      if (loc && (loc.daInviare || (imgFirma(loc.img) && !loc.agg))) return;  // vince la modifica fatta qui, non ancora inviata
+      if (!f.agg) { if (loc) return idb.del('kv', k); return; }
+      if (loc && loc.agg === f.agg) return;
+      if (!imgFirma(f.img)) return;
+      return idb.put('kv', { img: f.img, quando: f.agg, agg: f.agg }, k);
+    }).catch(function () {});
+  }
+  function disegnaFirmaSalvata() {
+    if (!sess) return;
+    var f = firmaSalvata && imgFirma(firmaSalvata.img), daInviare = f && (firmaSalvata.daInviare || !firmaSalvata.agg);
+    $('iFirma').innerHTML = f ? '<img src="' + f + '" alt="firma salvata"><small>Salvata il ' + esc(new Date(firmaSalvata.quando).toLocaleDateString('it-IT')) +
+      (daInviare ? ' · arriverà sugli altri tuoi dispositivi appena c\'è connessione' : '') + '</small>'
+      : '<p class="vuoto">Nessuna firma salvata: nei rapporti firmi ogni volta.</p>';
+    $('btnFirmaSalva').textContent = f ? 'Cambia la firma' : 'Disegna la firma';
+    $('btnFirmaElimina').hidden = !f; $('btnFirmaSalva').style.gridColumn = f ? '' : '1 / -1';
+  }
+  $('btnFirmaSalva').onclick = function () { apriFirma('salvata'); };
+  $('btnFirmaElimina').onclick = function () {
+    if (!confirm('Eliminare la firma salvata?\n\nViene tolta anche dagli altri tuoi dispositivi. Nei prossimi rapporti dovrai firmare ogni volta. I rapporti già fatti o già iniziati non cambiano.')) return;
+    salvaFirmaTecnico('').then(function () { toast('Firma eliminata'); disegnaFirmaSalvata(); });
+  };
+
+  // Sblocco con impronta / volto / Windows Hello (WebAuthn). È una comodità al posto del PIN:
+  // l'impronta non arriva mai all'app, la controlla il dispositivo, che risponde con una firma digitale.
+  // Funziona con le impronte o il volto registrati nel dispositivo e, dove il dispositivo lo permette,
+  // anche con il suo codice di sblocco. Il PIN dell'app funziona sempre.
+  var bioPronto = 0;  // dopo il PIN giusto, per 2 minuti il tasto chiede subito l'impronta
+  function nomeBio() {
+    var ua = navigator.userAgent;
+    if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'Face ID / Touch ID';
+    if (/Windows/.test(ua)) return 'Windows Hello';
+    if (/Macintosh/.test(ua)) return 'Touch ID';
+    return 'impronta';
+  }
+  function bioDisponibile() {
+    if (!window.PublicKeyCredential || !PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable || !crypto.subtle || !window.isSecureContext) return Promise.resolve(false);
+    return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; });
+  }
+  function bioAttivo() {
+    try {
+      var b = JSON.parse(localStorage.getItem('vp_bio') || 'null');
+      return b && b.id && sess && sess.chiave && b.sigla === sess.sigla && b.dispositivo === sess.dispositivo ? b : null;
+    } catch (e) { return null; }
+  }
+  function b64u(buf) { return btoa(String.fromCharCode.apply(null, new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function daB64u(s) { s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+  // firma ECDSA in formato DER (30 .. 02 len r 02 len s) -> r||s da 32+32 byte, come la vuole WebCrypto
+  function derARaw(der) {
+    if (der[0] !== 0x30) throw new Error('firma non valida');
+    var i = 2 + (der[1] & 0x80 ? der[1] & 0x7f : 0), out = new Uint8Array(64);
+    for (var n = 0; n < 2; n++) {
+      if (der[i] !== 0x02) throw new Error('firma non valida');
+      var len = der[i + 1], v = der.slice(i + 2, i + 2 + len);
+      if (!len || v.length !== len) throw new Error('firma non valida');
+      while (v.length > 32 && v[0] === 0) v = v.slice(1);
+      if (v.length > 32) throw new Error('firma non valida');
+      out.set(v, n * 32 + 32 - v.length);
+      i += 2 + len;
+    }
+    return out;
+  }
+  function attivaBio() {
+    return navigator.credentials.create({ publicKey: {
+      rp: { name: 'Interventi esterni Gasparato' },
+      user: { id: crypto.getRandomValues(new Uint8Array(16)), name: (sess.sigla + ' ' + (sess.nome || '')).trim().slice(0, 60), displayName: (sess.nome || sess.sigla) + ' - Interventi Gasparato' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged', requireResidentKey: false },
+      attestation: 'none', timeout: 120000
+    } }).then(function (c) {
+      if (!c || !c.rawId) throw new Error('nessuna chiave');
+      var r = c.response, pk = '', alg = 0;
+      try {
+        alg = r.getPublicKeyAlgorithm ? r.getPublicKeyAlgorithm() : 0;
+        var k = r.getPublicKey ? r.getPublicKey() : null;
+        if (k && (alg === -7 || alg === -257)) pk = b64u(k);
+      } catch (e) { pk = ''; }
+      var b = { sigla: sess.sigla, dispositivo: sess.dispositivo, id: b64u(c.rawId), pk: pk, alg: pk ? alg : 0, creato: new Date().toISOString() };
+      localStorage.setItem('vp_bio', JSON.stringify(b));
+      return b;
+    });
+  }
+  function verificaBio() {
+    var b = bioAttivo();
+    if (!b) return Promise.reject(new Error('non attivo'));
+    var sfida = crypto.getRandomValues(new Uint8Array(32));
+    return navigator.credentials.get({ publicKey: {
+      challenge: sfida, rpId: location.hostname, userVerification: 'required', timeout: 120000,
+      allowCredentials: [{ type: 'public-key', id: daB64u(b.id), transports: ['internal'] }]
+    } }).then(function (c) {
+      if (!c || b64u(c.rawId) !== b.id) throw new Error('chiave diversa');
+      var r = c.response, ad = new Uint8Array(r.authenticatorData), cd = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
+      if (cd.type !== 'webauthn.get' || cd.challenge !== b64u(sfida) || cd.origin !== location.origin) throw new Error('risposta non valida');
+      if (ad.length < 37 || (ad[32] & 0x05) !== 0x05) throw new Error('impronta non verificata');  // presenza + verifica dell'utente
+      return crypto.subtle.digest('SHA-256', new TextEncoder().encode(location.hostname)).then(function (h) {
+        if (b64u(h) !== b64u(ad.slice(0, 32))) throw new Error('sito diverso');
+        if (!b.pk) return true;
+        return crypto.subtle.digest('SHA-256', r.clientDataJSON).then(function (hc) {
+          var firmati = new Uint8Array(ad.length + 32); firmati.set(ad); firmati.set(new Uint8Array(hc), ad.length);
+          var rsa = b.alg === -257;
+          return crypto.subtle.importKey('spki', daB64u(b.pk), rsa ? { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' } : { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']).then(function (k) {
+            return crypto.subtle.verify(rsa ? { name: 'RSASSA-PKCS1-v1_5' } : { name: 'ECDSA', hash: 'SHA-256' }, k, rsa ? r.signature : derARaw(new Uint8Array(r.signature)), firmati);
+          });
+        });
+      }).then(function (ok) { if (!ok) throw new Error('firma non valida'); return true; });
+    });
+  }
+  // chiede al gestore delle passkey (Google, Apple, Windows) di togliere la chiave non più usata
+  function dimenticaChiaveBio(b) {
+    try {
+      if (b && b.id && window.PublicKeyCredential && PublicKeyCredential.signalUnknownCredential)
+        PublicKeyCredential.signalUnknownCredential({ rpId: location.hostname, credentialId: b.id }).catch(function () {});
+    } catch (e) { /* non supportato: pazienza */ }
+  }
+  function disegnaBio() {
+    var nome = nomeBio(), b = bioAttivo();
+    $('iBioTitolo').textContent = 'Sblocco con ' + nome;
+    $('iErrore').textContent = ''; $('iBioPin').hidden = true; $('iPin').value = '';
+    $('iBioNota').textContent = 'Da sapere: funziona con le impronte (o il volto) registrate nel dispositivo e, se il dispositivo lo permette, anche con il suo codice di sblocco. ' +
+      'Chi conosce il codice di sblocco del dispositivo può quindi aprire anche l\'app: non darlo ad altri. Il PIN dell\'app funziona sempre.';
+    if (b) {
+      $('iBioStato').innerHTML = '<b>Attivo</b> su questo dispositivo dal ' + esc(new Date(b.creato).toLocaleDateString('it-IT')) + '. Quando l\'app si blocca puoi aprirla con ' + esc(nome) + ' oppure col PIN.';
+      $('btnBio').hidden = false; $('btnBio').classList.remove('primario'); $('btnBio').textContent = 'Disattiva sblocco con ' + nome;
+      return;
+    }
+    $('btnBio').hidden = true; $('btnBio').classList.add('primario');
+    $('iBioStato').textContent = 'Controllo se questo dispositivo lo permette...';
+    bioDisponibile().then(function (si) {
+      if (bioAttivo() || vistaAttuale() !== 'impostazioni' || !$('iBioPin').hidden) return;
+      if (!si) { $('iBioStato').textContent = 'Su questo dispositivo o con questo browser non è disponibile: continua a usare il PIN.'; $('iBioNota').textContent = ''; return; }
+      $('iBioStato').textContent = 'Non attivo. Se lo attivi, quando l\'app si blocca puoi aprirla con ' + nome + ' invece di scrivere il PIN.';
+      $('btnBio').hidden = false;
+      $('btnBio').textContent = bioPronto > Date.now() ? 'Tocca qui e conferma con ' + nome : 'Attiva sblocco con ' + nome;
+    });
+  }
+  $('btnBio').onclick = function () {
+    $('iErrore').textContent = '';
+    var b = bioAttivo();
+    if (b) {
+      if (!confirm('Disattivare lo sblocco con ' + nomeBio() + '? Per aprire l\'app servirà di nuovo il PIN.')) return;
+      localStorage.removeItem('vp_bio'); dimenticaChiaveBio(b);
+      toast('Sblocco con ' + nomeBio() + ' disattivato'); disegnaBio();
+      return;
+    }
+    // primo passo: il PIN dell'app, per essere sicuri che sia il tecnico
+    if (bioPronto < Date.now()) {
+      $('btnBio').hidden = true; $('iBioPin').hidden = false; $('iPin').value = ''; $('iPin').focus();
+      return;
+    }
+    // secondo passo: l'impronta, chiesta subito dentro il tocco (l'iPhone lo pretende)
+    var btn = this; btn.disabled = true;
+    attivaBio().then(function () {
+      bioPronto = 0; toast('Sblocco con ' + nomeBio() + ' attivato', 4000); disegnaBio();
+    }).catch(function (e) {
+      $('iErrore').textContent = e && e.name === 'NotAllowedError' ? 'Annullato o tempo scaduto: tocca di nuovo il tasto per riprovare.'
+        : 'Non è stato possibile attivarlo su questo dispositivo (' + (e && (e.name || e.message) || 'errore') + '). Continua a usare il PIN.';
+    }).finally(function () { btn.disabled = false; });
+  };
+  function controllaPinBio() {
+    var pin = $('iPin').value.trim();
+    if (!pin || !sess) return;
+    $('btnBioPin').disabled = true; $('iErrore').textContent = '';
+    hashPinLocale(pin, sess.pinSale).then(function (h) {
+      if (!sess) return;
+      if (h === sess.pinHash) {
+        localStorage.removeItem('vp_errpin'); bioPronto = Date.now() + 120000;
+        $('iPin').value = ''; $('iBioPin').hidden = true; $('btnBio').hidden = false;
+        $('btnBio').textContent = 'Tocca qui e conferma con ' + nomeBio();
+        return;
+      }
+      // i PIN sbagliati contano come nella schermata di blocco
+      var n = Number(localStorage.getItem('vp_errpin') || 0) + 1;
+      localStorage.setItem('vp_errpin', String(n));
+      if (n >= MAX_ERR_PIN) { cancellaTutto('Troppi PIN sbagliati: per sicurezza i dati sono stati cancellati da questo dispositivo. Chiedi un nuovo codice all\'ufficio.', CONSERVA_DOPO_PIN); return; }
+      $('iPin').value = '';
+      $('iErrore').textContent = 'PIN sbagliato. Tentativi rimasti: ' + (MAX_ERR_PIN - n) + (MAX_ERR_PIN - n <= 3 ? ' (poi i dati vengono cancellati)' : '');
+    }).finally(function () { $('btnBioPin').disabled = false; });
+  }
+  // blocco subito (anche dopo aver chiuso e riaperto l'app resta bloccata)
+  $('btnBloccaOra').onclick = function () {
+    if (!sess || !sess.pinHash) return;
+    localStorage.setItem('vp_attivita', '0');
+    blocca();
+  };
+  $('btnBioPin').onclick = controllaPinBio;
+  $('iPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') controllaPinBio(); });
 
   /* ---------------- avvio ---------------- */
   $('btnIndietro').onclick = function () { history.back(); };

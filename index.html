@@ -60,7 +60,7 @@
     <h3>Ultimi interventi</h3>
     <div id="hUltimi" class="lista"></div>
     <button id="btnCambiaSettore" class="grande cambia"></button>
-    <p class="piccolo"><button id="btnScelta" class="link">Sezione preferita</button> · <button id="btnEsci" class="link">Disattiva questo telefono</button> · <span id="hVersione"></span></p>
+    <p class="piccolo"><button id="btnImpostazioni" class="link">Impostazioni (firma e impronta)</button> · <button id="btnScelta" class="link">Sezione preferita</button> · <button id="btnEsci" class="link">Disattiva questo telefono</button> · <span id="hVersione"></span></p>
   </section>
 
   <!-- NUOVO INTERVENTO -->
@@ -180,6 +180,34 @@
     <h3>Promemoria aperti</h3>
     <div id="pLista" class="lista"></div>
   </section>
+
+  <!-- IMPOSTAZIONI -->
+  <section id="v-impostazioni" class="vista">
+    <div class="scheda">
+      <h3>La tua firma</h3>
+      <p class="info">Se la salvi, viene messa da sola nei nuovi rapporti, su tutti i tuoi dispositivi. In un singolo rapporto puoi sempre toccarla e firmare di nuovo. Una copia resta nel Drive privato dell'officina: gli altri tecnici non la ricevono.</p>
+      <div id="iFirma" class="firma-salvata"></div>
+      <div class="riga2">
+        <button id="btnFirmaSalva" class="primario">Disegna la firma</button>
+        <button id="btnFirmaElimina">Elimina la firma</button>
+      </div>
+    </div>
+    <div class="scheda">
+      <h3 id="iBioTitolo">Sblocco con impronta</h3>
+      <p id="iBioStato"></p>
+      <div id="iBioPin" hidden>
+        <label>Per sicurezza scrivi il PIN dell'app
+          <input id="iPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+        </label>
+        <button id="btnBioPin" class="grande primario">Continua</button>
+      </div>
+      <button id="btnBio" class="grande primario"></button>
+      <p id="iBioNota" class="nota-piccola"></p>
+      <p id="iErrore" class="errore"></p>
+    </div>
+    <button id="btnBloccaOra" class="grande">Blocca l'app adesso</button>
+    <p class="nota-piccola">Per riaprirla servirà il PIN (o l'impronta, se attiva). Utile se lasci il telefono a qualcuno.</p>
+  </section>
 </main>
 
 <!-- BLOCCO CON PIN -->
@@ -187,6 +215,7 @@
   <div class="scheda">
     <h2>App bloccata</h2>
     <p id="bTesto">Inserisci il tuo PIN</p>
+    <button id="btnSbloccaBio" class="grande primario" hidden>Sblocca con impronta</button>
     <input id="bPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
     <button id="btnSblocca" class="grande primario">Sblocca</button>
     <p id="bErrore" class="errore"></p>

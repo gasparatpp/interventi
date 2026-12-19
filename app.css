@@ -116,3 +116,9 @@ body.trucks .settore-nome { color: #3b4a3f; }
 .info.annullato { background: #fdecea; color: var(--rosso); font-weight: 600; }
 .annulla-rifai { color: var(--rosso); border-color: var(--rosso); }
 .nota-piccola { font-size: 13px; color: var(--grigio); margin: -4px 0 12px; text-align: center; }
+
+/* impostazioni: firma salvata */
+.firma-salvata { border: 1px dashed var(--bordo); border-radius: 8px; padding: 8px; margin-bottom: 10px; text-align: center; background: #fff; }
+.firma-salvata img { max-width: 100%; max-height: 120px; display: block; margin: 0 auto 4px; }
+.firma-salvata small { color: var(--grigio); font-size: 13px; }
+#btnSbloccaBio { margin-bottom: 14px; }

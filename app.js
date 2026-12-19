@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.27
+// @versione 1.28
 (function () {
   'use strict';
-  var VERSIONE = '1.27';
+  var VERSIONE = '1.28';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -386,10 +386,34 @@
     $('scRicorda').checked = !!localStorage.getItem('vp_pref');
     vai('scelta');
   }
-  // dopo l'attivazione o all'avvio: se c'è una sezione preferita si apre quella, altrimenti si sceglie
+  // dopo l'attivazione o all'avvio: se c'è una sezione preferita si apre quella, altrimenti si sceglie.
+  // Se la pagina è stata solo ricaricata (F5 sul PC, trascinare in giù sul telefono) si torna dove si era.
   function avviaSezione() {
-    if (settore) { vistaSettore(); pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); }
+    var dove = null;
+    try { dove = JSON.parse(sessionStorage.getItem('vp_dove') || 'null'); } catch (e) { dove = null; }
+    if (dove && (dove.s === 'P' || dove.s === 'T')) settore = dove.s; else dove = null;
+    if (settore) { vistaSettore(); pila = ['home']; history.replaceState({ v: 'home' }, ''); mostra('home'); if (dove) riapriDove(dove); }
     else { pila = ['scelta']; history.replaceState({ v: 'scelta' }, ''); $('scRicorda').checked = false; mostra('scelta'); }
+  }
+  // pagina aperta in questa finestra: resta solo finché l'app (o la scheda) non si chiude
+  function ricordaDove(v) {
+    if (!sess || !settore || v === 'login' || v === 'scelta') return;
+    try {
+      sessionStorage.setItem('vp_dove', JSON.stringify({ s: settore, v: v, m: v === 'motore' ? motoreAperto : '',
+        c: v === 'rapporto' && rapportoAperto ? rapportoAperto.Commessa : '', b: v === 'nuovo' && form ? form.id : '' }));
+    } catch (e) { /* niente */ }
+  }
+  function riapriDove(d) {
+    if (d.v === 'storico' || d.v === 'promemoria' || d.v === 'impostazioni') vai(d.v);
+    else if (d.v === 'motore' && d.m) { motoreAperto = String(d.m); vai('motore'); }
+    else if (d.v === 'rapporto' && d.c) apriRapporto(String(d.c));
+    else if (d.v === 'nuovo' && d.b) {
+      // le ultime parole scritte prima di ricaricare (se non avevano fatto in tempo a salvarsi)
+      var u = null; try { u = JSON.parse(sessionStorage.getItem('vp_bozzaUscita') || 'null'); } catch (e) { u = null; }
+      sessionStorage.removeItem('vp_bozzaUscita');
+      (u && u.id === d.b ? idb.put('kv', u, chiaveBozza(u.id)).then(function () { return u; }) : idb.get('kv', chiaveBozza(d.b)))
+        .then(function (b) { if (b && vistaAttuale() === 'home') apriBozzaLocale(b); }).catch(function () {});
+    }
   }
   document.querySelectorAll('[data-settore]').forEach(function (b) {
     b.onclick = function () { scegliSettore(b.dataset.settore, $('scRicorda').checked); };
@@ -420,6 +444,7 @@
     aggiornaVista();
     // la parte impronta si ridisegna solo entrando (una sincronizzazione non deve chiudere il campo PIN mentre si scrive)
     if (v === 'impostazioni') { disegnaBio(); disegnaImpostazioni(); }
+    ricordaDove(v);
   }
   function indietro() {
     if (pila.length > 1) { pila.pop(); mostra(pila[pila.length - 1]); } else { pila = ['home']; mostra('home'); }
@@ -695,6 +720,7 @@
   function sbloccaOk() {
     localStorage.removeItem('vp_errpin');
     bloccata = false; $('blocco').hidden = true; copriApp(false); segnaAttivita();
+    if (avvisoVersione) { toast(avvisoVersione, 5000); avvisoVersione = ''; }
   }
   function sblocca() {
     var pin = $('bPin').value.trim();
@@ -789,7 +815,7 @@
       Object.keys(localStorage).forEach(function (k) { if (k.indexOf('vp_num_') === 0 || k.indexOf('vp_firma_chiesta_') === 0 || k.indexOf('vp_bio_chiesto_') === 0) localStorage.removeItem(k); });
       dimenticaChiaveBio(bio); firmaSalvata = null; bioPronto = 0;
       dati = { clienti: [], motori: [], interventi: [], promemoria: [] }; archivio = archivioVuoto(); rapportiLocali = []; rapportiTutti = []; coda = []; form = null;
-      localStorage.removeItem('vp_pref'); settore = '';
+      localStorage.removeItem('vp_pref'); settore = ''; sessionStorage.removeItem('vp_dove'); sessionStorage.removeItem('vp_bozzaUscita');
       // il lavoro tenuto da parte ("tenuti") non si cancella mai da qui
       return idb.get('kv', 'tenuti').catch(function () { return null; }).then(function (tenuti) {
         return Promise.all(['kv', 'coda', 'rapporti'].map(function (st) { return tx(st, 'readwrite', function (s) { return s.clear(); }); }))
@@ -2016,7 +2042,7 @@
   //   se non si tocca, parte da sola alla prossima apertura)
   // - obbligatoria (importante o di sicurezza): nel file versione.json la "minima" e' piu' alta di questa
   //   versione, oppure Google rifiuta questa versione. L'app resta bloccata finche' non si e' aggiornata.
-  var regSW = null, swNuovo = null, aggiornando = false, ultimoControlloAgg = 0, timerObbl = null;
+  var regSW = null, swNuovo = null, aggiornando = false, ultimoControlloAgg = 0, timerObbl = null, timerAgg = null, vuoleAgg = false;
   function confrontaVersioni(a, b) {
     var x = String(a || '0').split('.'), y = String(b || '0').split('.');
     for (var i = 0; i < Math.max(x.length, y.length); i++) {
@@ -2055,27 +2081,69 @@
   }
   function nuovoSW(w, avvio) {
     versioneDiSW(w).then(function (v) {
-      // e' la stessa versione che sta gia' girando (primo passaggio dalla 1.22): la attivo senza riaprire
-      if (v && v === VERSIONE) { w.postMessage({ tipo: 'attiva' }); return; }
+      // l'avviso di prima era per una versione che nel frattempo e' stata sostituita
+      // (GitHub, subito dopo una pubblicazione, puo' dare per qualche minuto i file vecchi): lo tolgo
+      if (swNuovo && swNuovo !== w && swNuovo.state === 'redundant') { swNuovo = null; nascondiBanner(); }
+      // e' la stessa versione che sta gia' girando: la attivo senza riaprire
+      if (v && v === VERSIONE) { w.postMessage({ tipo: 'attiva' }); disegnaAgg(); return; }
+      // una versione PIU' VECCHIA (copia vecchia di GitHub): non la propongo, e tra un minuto riscarico quella giusta
+      if (v && confrontaVersioni(v, VERSIONE) < 0) { setTimeout(function () { controllaAggiornamenti(true); }, 60000); disegnaAgg(); return; }
       swNuovo = w;
-      if (avvio || obbligatorio()) applicaAggiornamento();
+      if (avvio || obbligatorio() || vuoleAgg) applicaAggiornamento();
       else { $('aggBanner').hidden = false; document.body.classList.add('con-banner'); }
       disegnaAgg();
     });
   }
-  function applicaAggiornamento() {
-    if (!swNuovo || aggiornando) return;
-    aggiornando = true;
-    // l'intervento che si sta scrivendo resta salvato tra quelli non finiti
-    Promise.resolve(salvaSubito()).catch(function () {}).then(function () { swNuovo.postMessage({ tipo: 'attiva' }); });
+  function nascondiBanner() {
+    $('aggBanner').hidden = true; document.body.classList.remove('con-banner');
+    $('btnAggBanner').disabled = false; $('btnAggBanner').textContent = 'Aggiorna';
   }
+  // la versione nuova davvero pronta: gia' scaricata, in attesa, e controllata che sia piu' nuova di questa
+  function inAttesa() {
+    return swNuovo && swNuovo.state === 'installed' ? swNuovo : null;
+  }
+  // barra di avanzamento dell'aggiornamento
+  function passoAgg(perc, testo) {
+    // la barra va solo avanti
+    if (!$('aggCorso').hidden) perc = Math.max(perc, Number($('aggBarra').value) || 0);
+    $('aggCorso').hidden = false; $('btnAggChiudi').hidden = true;
+    $('aggBarra').value = perc; $('aggPerc').textContent = perc + '%'; $('aggPasso').textContent = testo;
+  }
+  function applicaAggiornamento() {
+    var w = inAttesa();
+    if (!w || aggiornando) return;
+    aggiornando = true; vuoleAgg = false; clearTimeout(timerAgg);
+    passoAgg(25, 'Salvo il lavoro in corso…');
+    // l'intervento che si sta scrivendo resta salvato tra quelli non finiti
+    Promise.resolve(salvaSubito()).catch(function () {}).then(function () {
+      passoAgg(60, 'Avvio la versione nuova…');
+      w.postMessage({ tipo: 'attiva' });
+      // se dopo 12 secondi l'app non si e' riaperta, la riapro io
+      timerAgg = setTimeout(aggNonRiuscito, 12000);
+    });
+  }
+  function aggNonRiuscito() {
+    clearTimeout(timerAgg);
+    // primo tentativo andato a vuoto: riapro l'app, all'apertura la versione nuova parte da sola
+    if (!sessionStorage.getItem('vp_aggRiprova')) {
+      sessionStorage.setItem('vp_aggRiprova', '1');
+      passoAgg(80, 'Riapro l\'app…'); location.reload(); return;
+    }
+    // secondo tentativo: non insisto, si lavora con la versione di adesso
+    sessionStorage.removeItem('vp_aggRiprova');
+    aggiornando = false; vuoleAgg = false;
+    $('aggPasso').textContent = 'Non sono riuscito ad aggiornare adesso. Puoi continuare a lavorare: riprovo da solo alla prossima apertura dell\'app.';
+    $('btnAggChiudi').hidden = false;
+  }
+  $('btnAggChiudi').onclick = function () { $('aggCorso').hidden = true; nascondiBanner(); disegnaAgg(); };
   function mostraObbligatorio() {
     $('aggObbl').hidden = false;
     $('btnAggRiprova').hidden = true;
     $('aggObblTesto').textContent = navigator.onLine ? 'Sto scaricando la nuova versione dell\'app: si riapre da sola tra pochi secondi.'
       : 'Collegati a internet: l\'app scarica la nuova versione e si riapre da sola.';
-    if (!swNuovo && regSW && regSW.waiting) swNuovo = regSW.waiting;
-    if (swNuovo) { applicaAggiornamento(); return; }
+    // la versione in attesa parte solo dopo aver controllato che sia piu' nuova (mai tornare indietro)
+    if (!swNuovo && regSW && regSW.waiting) nuovoSW(regSW.waiting, true);
+    if (inAttesa()) { applicaAggiornamento(); return; }
     clearTimeout(timerObbl);
     timerObbl = setTimeout(function () {
       $('btnAggRiprova').hidden = false;
@@ -2086,10 +2154,17 @@
   $('btnAggBanner').onclick = function () {
     if (vistaAttuale() === 'nuovo' && form && !confirm('Aggiornare adesso? L\'intervento che stai scrivendo resta salvato tra quelli non finiti nella pagina iniziale.')) return;
     $('btnAggBanner').disabled = true; $('btnAggBanner').textContent = 'Aggiorno...';
-    applicaAggiornamento();
+    if (inAttesa()) { applicaAggiornamento(); return; }
+    // l'avviso era rimasto, ma la versione nuova non e' piu' pronta: la riscarico e parte appena arriva
+    if (!navigator.onLine) { nascondiBanner(); swNuovo = null; disegnaAgg(); toast('Senza connessione non posso aggiornare: riprovo quando torna internet', 4000); return; }
+    vuoleAgg = true; swNuovo = null;
+    passoAgg(10, 'Scarico la versione nuova…');
+    controllaAggiornamenti(true);
+    clearTimeout(timerAgg); timerAgg = setTimeout(aggNonRiuscito, 30000);
   };
   function disegnaAgg() {
     if (!$('iAgg')) return;
+    if (swNuovo && swNuovo.state === 'redundant') swNuovo = null;
     $('iAgg').textContent = swNuovo ? 'È pronta una nuova versione dell\'app.' : regSW ? 'Hai l\'ultima versione controllata.' : '';
     $('btnAggCerca').textContent = swNuovo ? 'Aggiorna adesso' : 'Cerca aggiornamenti';
     $('btnAggCerca').classList.toggle('primario', !!swNuovo);
@@ -2109,7 +2184,10 @@
   function avviaAggiornamenti() {
     if (obbligatorio()) mostraObbligatorio();
     if (!('serviceWorker' in navigator)) { controllaAggiornamenti(true); return; }
-    navigator.serviceWorker.addEventListener('controllerchange', function () { if (aggiornando) location.reload(); });
+    navigator.serviceWorker.addEventListener('controllerchange', function () {
+      if (!aggiornando) return;
+      clearTimeout(timerAgg); passoAgg(100, 'Fatto, riapro l\'app…'); location.reload();
+    });
     navigator.serviceWorker.register('sw.js').then(function (reg) {
       regSW = reg;
       // una versione nuova gia' scaricata l'ultima volta: all'apertura si attiva subito
@@ -2131,12 +2209,27 @@
   setInterval(function () { if (coda.some(function (c) { return !c.errore; })) sincronizza(false); }, 120000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) { sincronizza(false); controllaAggiornamenti(); } else caricaBozze(); });
   window.addEventListener('online', function () { controllaAggiornamenti(true); });
+  // l'app si e' appena aggiornata? (prima volta con la 1.28: se c'era gia' un accesso, veniva da una versione precedente)
+  var verVista = localStorage.getItem('vp_verVista');
+  var avvisoVersione = (verVista ? confrontaVersioni(verVista, VERSIONE) < 0 : !!localStorage.getItem('vp_sess')) ? 'App aggiornata alla versione ' + VERSIONE : '';
+  localStorage.setItem('vp_verVista', VERSIONE);
+  if (avvisoVersione) sessionStorage.removeItem('vp_aggRiprova');
+  else if (sessionStorage.getItem('vp_aggRiprova')) {
+    // riaperta da sola dopo un aggiornamento che non partiva: riprovo appena la versione nuova e' pronta
+    vuoleAgg = true; passoAgg(85, 'Riprovo l\'aggiornamento…');
+    timerAgg = setTimeout(aggNonRiuscito, 30000);
+  }
   avviaAggiornamenti();
+  window.addEventListener('pagehide', function () {
+    // la pagina si sta ricaricando mentre si scrive: copia veloce di quello che non e' ancora salvato
+    if (bozzaTimer && form && vistaAttuale() === 'nuovo') { try { sessionStorage.setItem('vp_bozzaUscita', JSON.stringify(form)); } catch (e) { /* troppo grande (foto) */ } }
+    salvaSubito();
+  });
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
 
   caricaLocale().then(function () {
     if (sess && !sess.chiave) { localStorage.removeItem('vp_sess'); sess = null; }
-    if (sess) { avviaSezione(); aggiornaStato(); controllaBlocco(); sincronizza(false); }
+    if (sess) { avviaSezione(); aggiornaStato(); controllaBlocco(); sincronizza(false); if (avvisoVersione && !bloccata) { toast(avvisoVersione, 5000); avvisoVersione = ''; } }
     else { pila = ['login']; mostra('login'); aggiornaStato(); }
   });
 })();

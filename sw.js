@@ -1,17 +1,29 @@
 // Tiene l'app sul dispositivo: si apre subito dalla copia salvata, anche senza campo.
 // Le versioni nuove si scaricano in sottofondo e partono quando l'app lo chiede
 // (tocco su "Aggiorna", oppure da sola se l'aggiornamento e' obbligatorio).
-var VER = '1.27';
+var VER = '1.28';
 var CACHE = 'interventi-vp-' + VER;
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-180.png', 'icona-512-mask.png', 'logo-penta.png', 'logo-trucks.png'];
-// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.27"):
+// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.28"):
 // se GitHub da' ancora un file vecchio, l'installazione si ferma e si riprova piu' tardi
 var CONTROLLATI = ['./', 'index.html', 'app.css', 'app.js'];
 
+// mai tornare indietro: se sul dispositivo c'e' gia' la copia di una versione piu' nuova
+// (subito dopo una pubblicazione GitHub puo' dare per qualche minuto i file vecchi), questa installazione si ferma
+function piuNuova(a, b) {
+  var x = String(a).split('.'), y = String(b).split('.');
+  for (var i = 0; i < Math.max(x.length, y.length); i++) { var d = (Number(x[i]) || 0) - (Number(y[i]) || 0); if (d) return d > 0; }
+  return false;
+}
+
 self.addEventListener('install', function (e) {
-  e.waitUntil(caches.open(CACHE).then(function (c) {
+  e.waitUntil(caches.keys().then(function (k) {
+    var dopo = k.filter(function (n) { return n.indexOf('interventi-vp-') === 0 && piuNuova(n.slice(14), VER); });
+    if (dopo.length) throw new Error('sul dispositivo c\'e\' gia\' una versione piu\' nuova: ' + dopo.join(', '));
+    return caches.open(CACHE);
+  }).then(function (c) {
     return Promise.all(FILE.map(function (f) {
       // 'reload': sempre dal sito, mai da una copia vecchia del browser
       return fetch(new Request(f, { cache: 'reload', credentials: 'same-origin' })).then(function (r) {

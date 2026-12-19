@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- @versione 1.27 -->
+<!-- @versione 1.28 -->
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -264,6 +264,17 @@
     <h2>Aggiornamento importante</h2>
     <p id="aggObblTesto">Sto scaricando la nuova versione dell'app: si riapre da sola tra pochi secondi.</p>
     <button id="btnAggRiprova" class="grande primario" hidden>Riprova</button>
+    <p class="nota-piccola">I dati e gli interventi non ancora inviati restano salvati sul dispositivo.</p>
+  </div>
+</div>
+
+<!-- AGGIORNAMENTO IN CORSO: barra di avanzamento dopo il tocco su Aggiorna -->
+<div id="aggCorso" hidden>
+  <div class="scheda">
+    <h2>Aggiornamento in corso</h2>
+    <progress id="aggBarra" max="100" value="0"></progress>
+    <p class="agg-passo"><strong id="aggPerc">0%</strong> · <span id="aggPasso"></span></p>
+    <button id="btnAggChiudi" class="grande" hidden>Continua senza aggiornare</button>
     <p class="nota-piccola">I dati e gli interventi non ancora inviati restano salvati sul dispositivo.</p>
   </div>
 </div>

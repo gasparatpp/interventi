@@ -1,4 +1,4 @@
-/* @versione 1.27 */
+/* @versione 1.28 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -153,6 +153,10 @@ header .ingranaggio:active svg { transform: rotate(45deg); transition: transform
 /* aggiornamenti dell'app */
 #aggObbl { position: fixed; inset: 0; z-index: 60; background: var(--blu); display: flex; align-items: center; justify-content: center; padding: 20px; }
 #aggObbl .scheda { width: min(420px, 100%); text-align: center; }
+#aggCorso { position: fixed; inset: 0; z-index: 61; background: var(--blu); display: flex; align-items: center; justify-content: center; padding: 20px; }
+#aggCorso .scheda { width: min(420px, 100%); text-align: center; }
+#aggBarra { width: 100%; height: 14px; margin: 8px 0 4px; accent-color: var(--blu); }
+.agg-passo { margin: 6px 0 14px; }
 #aggBanner { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: flex; align-items: center; justify-content: center; gap: 12px;
   background: #222; color: #fff; padding: 10px 14px; padding-bottom: max(10px, env(safe-area-inset-bottom)); font-size: 15px; }
 #aggBanner button { min-height: 38px; }

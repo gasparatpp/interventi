@@ -1,7 +1,7 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
 (function () {
   'use strict';
-  var VERSIONE = '1.19';
+  var VERSIONE = '1.20';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -262,7 +262,7 @@
       if (!r.ok) throw new Error(r.errore);
       archivio = { clienti: r.clienti || [], minutiPin: r.minutiPin, aggiornato: new Date().toISOString(),
         P: { motori: r.motori || [], interventi: r.interventi || [], promemoria: r.promemoria || [], ultimoNumero: r.ultimoNumero || 0 },
-        T: mappaTrucks(r.trucks), bozze: r.bozze || [], supervisore: !!r.supervisore };
+        T: mappaTrucks(r.trucks), bozze: r.bozze || [], supervisore: !!r.supervisore, numeri: r.numeri || null };
       vistaSettore();
       return idb.put('kv', archivio, 'dati').then(pulisciRapporti).then(controllaBozze);
     }).then(function () {
@@ -736,7 +736,19 @@
   });
 
   /* ---------------- nuovo intervento ---------------- */
+  // numeri tenuti da parte dal server per questo dispositivo (validi anche senza internet)
+  function numeroPrenotato() {
+    var anno = String(new Date().getFullYear());
+    var pref = anno + '-' + ST(S()).pref + sess.sigla + '-';
+    var usati = {};
+    interventiTutti().forEach(function (i) { usati[i.Commessa] = 1; });
+    rapportiTutti.forEach(function (r) { usati[r.commessa] = 1; if (r.numeroPrima) usati[r.numeroPrima] = 1; });
+    coda.forEach(function (c) { if (c.tipo === 'salvaIntervento') usati[c.dati.commessa] = 1; });
+    return (((archivio.numeri || {})[S()]) || []).filter(function (n) { return String(n).indexOf(pref) === 0 && !usati[n]; }).sort()[0] || '';
+  }
   function prossimoNumero() {
+    var p = numeroPrenotato();
+    if (p) return p;
     var anno = String(new Date().getFullYear());
     var pref = anno + '-' + ST(S()).pref + sess.sigla + '-';
     var max = Math.max(Number(localStorage.getItem('vp_num_' + pref)) || 0, ultimoNumeroServer || 0);
@@ -771,6 +783,8 @@
     $('nSimili').hidden = true;
     $('nCommessa').value = form.revisione ? numLeg(form.revisione) : prossimoNumero();
     $('nRevisione').hidden = !form.revisione;
+    // senza numeri tenuti da parte (finiti senza internet) il numero è provvisorio: lo dico prima di dare il PDF al cliente
+    $('nProvvisorio').hidden = !!form.revisione || !!numeroPrenotato();
     if (form.revisione) $('nRevisione').innerHTML = '<b>Stai rifacendo il rapporto annullato ' + esc(numLeg(form.sostituisce)) + '.</b> ' +
       'Controlla e correggi i dati, poi fai firmare di nuovo' + (form.foto.length ? '.' : ' e rimetti le foto (quelle vecchie restano su Drive).');
     $('nData').value = form.data; $('nMatricola').value = form.matricola; $('nTipo').value = form.tipoMotore;

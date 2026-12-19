@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- @versione 1.25 -->
+<!-- @versione 1.26 -->
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -27,10 +27,11 @@
   <!-- ATTIVAZIONE (una volta per telefono) -->
   <section id="v-login" class="vista">
     <div class="scheda">
-      <h2>Attiva questo dispositivo</h2>
+      <img src="icona-192.png?v=2" alt="" class="logo-accesso">
+      <h2 class="centrato">Attiva questo dispositivo</h2>
       <p class="info">Serve una sola volta. Il codice di attivazione te lo dà l'ufficio: vale 3 giorni e si può usare una volta sola.</p>
       <label>Codice di attivazione <input id="lCodice" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
-      <label>Il tuo PIN <input id="lPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other"></label>
+      <label>Il tuo PIN <input id="lPin" type="text" class="pin" placeholder="PIN" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other"></label>
       <label>Nome di questo dispositivo <input id="lNomeDisp" maxlength="50" autocomplete="off" placeholder="es. Telefono Samsung Galaxy S"></label>
       <details id="lAvanzate"><summary>Indirizzo del server</summary>
         <label>URL app web Google <input id="lServer" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off"></label>
@@ -50,7 +51,13 @@
 
   <!-- HOME -->
   <section id="v-home" class="vista">
-    <p class="saluto">Ciao <b id="hNome"></b> · <span id="hSettore" class="settore-nome"></span></p>
+    <div class="riga-saluto">
+      <p class="saluto">Ciao <b id="hNome"></b> · <span id="hSettore" class="settore-nome"></span></p>
+      <button id="btnLogout" class="esci" type="button" title="Esci: torna alla pagina di accesso">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10M15 8l4 4-4 4M19 12H9"/></svg>
+        Esci
+      </button>
+    </div>
     <div id="hCoda" class="avviso" hidden></div>
     <button class="grande primario" data-vai="nuovo">+ Nuovo intervento</button>
     <button class="grande" data-vai="storico">Storico e ricerca</button>
@@ -217,7 +224,7 @@
       <p id="iBioStato"></p>
       <div id="iBioPin" hidden>
         <label>Per sicurezza scrivi il PIN dell'app
-          <input id="iPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+          <input id="iPin" type="text" class="pin" placeholder="PIN" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
         </label>
         <button id="btnBioPin" class="grande primario">Continua</button>
       </div>
@@ -226,9 +233,9 @@
       <p id="iErrore" class="errore"></p>
     </div>
     <div class="scheda">
-      <h3>Blocca l'app</h3>
-      <button id="btnBloccaOra" class="grande">Blocca l'app adesso</button>
-      <p class="nota-piccola">Per riaprirla servirà il PIN (o l'impronta, se attiva). Utile se lasci il dispositivo a qualcuno.</p>
+      <h3>Esci</h3>
+      <button id="btnBloccaOra" class="grande">Esci e torna alla pagina di accesso</button>
+      <p class="nota-piccola">Per rientrare servirà il PIN (o l'impronta, se attiva). I dati restano su questo dispositivo, protetti. Utile se lasci il dispositivo a qualcuno.</p>
     </div>
     <div class="scheda">
       <h3>Disattiva questo dispositivo</h3>
@@ -238,14 +245,15 @@
   </section>
 </main>
 
-<!-- BLOCCO CON PIN -->
+<!-- PAGINA DI ACCESSO (app bloccata: PIN o impronta) -->
 <div id="blocco" hidden>
   <div class="scheda">
-    <h2>App bloccata</h2>
-    <p id="bTesto">Inserisci il tuo PIN</p>
-    <button id="btnSbloccaBio" class="grande primario" hidden>Sblocca con impronta</button>
-    <input id="bPin" type="text" class="pin" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
-    <button id="btnSblocca" class="grande primario">Sblocca</button>
+    <img src="icona-192.png?v=2" alt="Gasparato" class="logo-accesso">
+    <h2>Accedi</h2>
+    <p id="bTesto">Scrivi il tuo PIN</p>
+    <button id="btnSbloccaBio" class="grande primario" hidden>Accedi con l'impronta</button>
+    <input id="bPin" type="text" class="pin" placeholder="PIN" aria-label="PIN" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other">
+    <button id="btnSblocca" class="grande primario">Accedi</button>
     <p id="bErrore" class="errore"></p>
   </div>
 </div>

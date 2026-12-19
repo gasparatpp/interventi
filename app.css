@@ -1,4 +1,4 @@
-/* @versione 1.25 */
+/* @versione 1.26 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -76,9 +76,22 @@ dialog::backdrop { background: #0008; }
   padding: 10px 16px; border-radius: 20px; z-index: 20; max-width: 90vw; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; }
 dt { color: var(--grigio); } dd { margin: 0; white-space: pre-wrap; }
-#blocco { position: fixed; inset: 0; z-index: 50; background: var(--blu); display: flex; align-items: center; justify-content: center; padding: 20px; }
-#blocco .scheda { width: min(420px, 100%); }
+/* pagina di accesso (app bloccata): margin auto = in mezzo, e se lo schermo e' basso si scorre senza tagliare l'icona */
+#blocco { position: fixed; inset: 0; z-index: 50; background: var(--blu); display: flex; padding: 20px; overflow-y: auto; }
+#blocco .scheda { width: min(420px, 100%); margin: auto; text-align: center; padding: 20px 16px 12px; }
+#blocco h2 { margin-bottom: 6px; }
+#blocco .errore { margin: 4px 0; }
 #blocco input { font-size: 24px; text-align: center; letter-spacing: 6px; margin-bottom: 12px; }
+.logo-accesso { display: block; width: 104px; height: 104px; margin: 0 auto 14px; border-radius: 24px; box-shadow: 0 2px 8px #00000033; }
+.centrato { text-align: center; }
+@media (max-height: 560px) { .logo-accesso { width: 64px; height: 64px; border-radius: 15px; margin-bottom: 8px; } }
+/* "PIN" in grigio dentro il campo vuoto */
+.pin::placeholder { color: #9aa4b2; opacity: 1; letter-spacing: normal; -webkit-text-security: none; }
+/* home: saluto con il tasto Esci a destra */
+.riga-saluto { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; }
+.riga-saluto .saluto { flex: 1; min-width: 0; margin: 0; }
+button.esci { flex: none; min-height: 40px; padding: 6px 12px; gap: 6px; font-size: 15px; color: var(--grigio); }
+button.esci svg { width: 18px; height: 18px; }
 
 /* sezioni Volvo Penta / Volvo Trucks */
 body.trucks header { background: #3b4a3f; }

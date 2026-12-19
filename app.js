@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.25
+// @versione 1.26
 (function () {
   'use strict';
-  var VERSIONE = '1.25';
+  var VERSIONE = '1.26';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
 
@@ -653,24 +653,29 @@
     var minuti = Number(dati && dati.minutiPin) || CFG.MINUTI_BLOCCO || 20;
     if (Date.now() - ultima > minuti * 60000) blocca();
   }
-  // manuale = "Blocca l'app adesso": in quel caso l'impronta non si chiede da sola subito
+  // manuale = tasto "Esci": in quel caso l'impronta non si chiede da sola subito
+  // sotto la pagina di accesso l'app resta irraggiungibile anche con tastiera o lettore dello schermo
+  function copriApp(si) { $('barra').inert = si; document.querySelector('main').inert = si; }
   function blocca(manuale) {
-    bloccata = true;
+    bloccata = true; copriApp(true);
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     if ($('dlgFirma').open) $('dlgFirma').close();
     if ($('dlgBio').open) { bioSenzaRisposta = true; $('dlgBio').close(); }  // si richiede dopo lo sblocco col PIN
     $('blocco').hidden = false; $('bPin').value = ''; $('bErrore').textContent = '';
     var n = Number(localStorage.getItem('vp_errpin') || 0), bio = bioAttivo();
-    $('bTesto').textContent = 'Ciao ' + (sess.nome || '') + ', ' + (bio ? 'sblocca con ' + nomeBio() + ' oppure scrivi il tuo PIN' : 'inserisci il tuo PIN') +
+    $('bTesto').textContent = 'Ciao ' + (sess.nome || '') + ', ' + (bio ? 'entra con ' + conBio() + ' oppure scrivi il tuo PIN' : 'scrivi il tuo PIN per entrare') +
       (n ? ' (tentativi PIN rimasti: ' + (MAX_ERR_PIN - n) + ')' : '');
-    $('btnSbloccaBio').hidden = !bio; $('btnSbloccaBio').textContent = 'Sblocca con ' + nomeBio();
+    $('btnSbloccaBio').hidden = !bio; $('btnSbloccaBio').textContent = 'Accedi con ' + conBio();
     $('btnSblocca').classList.toggle('primario', !bio);
-    // con l'impronta attiva non apro la tastiera: l'impronta si chiede da sola (o col tasto grande)
+    // con l'impronta attiva non apro la tastiera: l'impronta si chiede da sola (o col tasto grande).
+    // Dopo "Esci" niente tastiera e niente impronta subito: chi esce non vuole rientrare
+    if (manuale) return;
     if (!bio) setTimeout(function () { $('bPin').focus(); }, 100);
-    else if (!manuale) setTimeout(provaBioSubito, 300);
+    else setTimeout(provaBioSubito, 300);
   }
   function sbloccaOk() {
     localStorage.removeItem('vp_errpin');
-    bloccata = false; $('blocco').hidden = true; segnaAttivita();
+    bloccata = false; $('blocco').hidden = true; copriApp(false); segnaAttivita();
   }
   function sblocca() {
     var pin = $('bPin').value.trim();
@@ -695,11 +700,11 @@
     verificaBio().then(function () { if (bloccata && sess) sbloccaOk(); }).catch(function (e) {
       // richiesta automatica annullata (o il dispositivo vuole prima un tocco): resta il tasto, senza messaggi
       if (auto && e && e.name === 'NotAllowedError') return;
-      $('bErrore').textContent = (e && e.name === 'NotAllowedError' ? 'Annullato o non riconosciuto' : 'Sblocco con ' + nomeBio() + ' non riuscito') + ': riprova oppure scrivi il PIN';
+      $('bErrore').textContent = (e && e.name === 'NotAllowedError' ? 'Annullato o non riconosciuto' : 'Accesso con ' + conBio() + ' non riuscito') + ': riprova oppure scrivi il PIN';
     }).finally(function () { bioInCorso = false; btn.disabled = false; bioUltimaProva = Date.now(); });
   }
   // appena compare il blocco (o si torna sull'app bloccata) l'impronta / il volto / Windows Hello si chiede da solo.
-  // Una volta sola: se si annulla, resta il tasto "Sblocca con ..." e il PIN (niente richieste a ripetizione)
+  // Una volta sola: se si annulla, resta il tasto "Accedi con ..." e il PIN (niente richieste a ripetizione)
   function provaBioSubito() {
     if (!bloccata || !sess || !bioAttivo() || document.hidden || bioInCorso || !$('aggObbl').hidden) return;
     if (Date.now() - bioUltimaProva < 4000) return;
@@ -771,7 +776,7 @@
         return Promise.all(['kv', 'coda', 'rapporti'].map(function (st) { return tx(st, 'readwrite', function (s) { return s.clear(); }); }))
           .then(function () { if (tenuti) return idb.put('kv', tenuti, 'tenuti'); });
       }).catch(function () {}).then(function () {
-        $('blocco').hidden = true; pila = ['login']; mostra('login'); aggiornaStato();
+        $('blocco').hidden = true; copriApp(false); pila = ['login']; mostra('login'); aggiornaStato();
         if (messaggio) $('lErrore').textContent = messaggio + (n ? ' ' + (n === 1 ? 'Un elemento non ancora inviato resta salvato' : n + ' elementi non ancora inviati restano salvati') +
           ' qui: partono da soli quando il dispositivo viene riattivato per ' + (chi.nome || chi.sigla) + '.' : '');
       });
@@ -792,6 +797,7 @@
   function disegnaHome() {
     if (!sess) return;
     $('hNome').textContent = sess.nome || sess.sigla;
+    $('btnLogout').hidden = !sess.pinHash;
     $('hVersione').textContent = 'versione ' + VERSIONE + (dati.aggiornato ? ' · dati del ' + new Date(dati.aggiornato).toLocaleString('it-IT') : '') + ' · impostazioni con l\'ingranaggio in alto';
     var n = coda.length;
     var rifiutati = coda.filter(function (c) { return c.errore; });
@@ -1762,6 +1768,7 @@
     if (/Macintosh/.test(ua)) return 'Touch ID';
     return 'impronta';
   }
+  function conBio() { var n = nomeBio(); return n === 'impronta' ? 'l\'impronta' : n; }
   function bioDisponibile() {
     if (!window.PublicKeyCredential || !PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable || !crypto.subtle || !window.isSecureContext) return Promise.resolve(false);
     return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; });
@@ -1972,12 +1979,15 @@
       $('iErrore').textContent = 'PIN sbagliato. Tentativi rimasti: ' + (MAX_ERR_PIN - n) + (MAX_ERR_PIN - n <= 3 ? ' (poi i dati vengono cancellati)' : '');
     }).finally(function () { $('btnBioPin').disabled = false; });
   }
-  // blocco subito (anche dopo aver chiuso e riaperto l'app resta bloccata)
-  $('btnBloccaOra').onclick = function () {
-    if (!sess || !sess.pinHash) return;
+  // "Esci": torna subito alla pagina di accesso (PIN o impronta), anche dopo aver chiuso e riaperto l'app.
+  // Non disattiva il dispositivo e non cancella niente: i dati restano qui, protetti dal PIN.
+  function esci() {
+    if (!sess || !sess.pinHash || bloccata) return;
     localStorage.setItem('vp_attivita', '0');
     blocca(true);
-  };
+  }
+  $('btnBloccaOra').onclick = esci;
+  $('btnLogout').onclick = esci;
   $('btnBioPin').onclick = controllaPinBio;
   $('iPin').addEventListener('keydown', function (e) { if (e.key === 'Enter') controllaPinBio(); });
 

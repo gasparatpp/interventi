@@ -1,12 +1,12 @@
 // Tiene l'app sul dispositivo: si apre subito dalla copia salvata, anche senza campo.
 // Le versioni nuove si scaricano in sottofondo e partono quando l'app lo chiede
 // (tocco su "Aggiorna", oppure da sola se l'aggiornamento e' obbligatorio).
-var VER = '1.28';
+var VER = '1.29';
 var CACHE = 'interventi-vp-' + VER;
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
-var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
+var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js';
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest', 'icona-192.png', 'icona-512.png', 'icona-180.png', 'icona-512-mask.png', 'logo-penta.png', 'logo-trucks.png'];
-// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.28"):
+// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.29"):
 // se GitHub da' ancora un file vecchio, l'installazione si ferma e si riprova piu' tardi
 var CONTROLLATI = ['./', 'index.html', 'app.css', 'app.js'];
 
@@ -35,7 +35,7 @@ self.addEventListener('install', function (e) {
         });
       });
     })).then(function () {
-      // la libreria PDF non cambia: la copio dalla versione di prima se c'e', altrimenti la scarico
+      // la libreria PDF: la copio dalla versione di prima se e' la stessa, altrimenti la scarico
       return caches.match(JSPDF).then(function (r) { return r ? c.put(JSPDF, r) : c.add(new Request(JSPDF, { mode: 'cors' })); });
     });
   }));

@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.29
+// @versione 1.30
 (function () {
   'use strict';
-  var VERSIONE = '1.29';
+  var VERSIONE = '1.30';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)

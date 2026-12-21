@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.30
+// @versione 1.31
 (function () {
   'use strict';
-  var VERSIONE = '1.30';
+  var VERSIONE = '1.31';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -79,6 +79,8 @@
     rapportiLocali = rapportiTutti.filter(function (r) { return (r.settore || 'P') === S(); });
   }
   var coda = [];
+  var ricaricoIo = false;  // l'app si riapre da sola (aggiornamento): niente avviso "rapporti non inviati"
+  function ricarica() { ricaricoIo = true; location.reload(); }
   var ultimoNumeroServer = 0;
   var form = null;            // intervento in compilazione
   var rapportoAperto = null;  // intervento mostrato in v-rapporto
@@ -265,10 +267,15 @@
               if (!rap) return;
               rap.inviato = true; rap.linkPdf = r.linkPdf || rap.linkPdf; rap.cartella = r.cartella;
               if (r.luogo && !rap.luogo) rap.luogoServer = r.luogo;
+              // stesso intervento gia' salvato da un altro dispositivo: Google l'ha registrato ANNULLATO (doppione)
+              if (r.doppione) { rap.annullato = true; rap.doppioneDi = r.valido || ''; }
               rap.foto = []; // le foto ora sono su Drive: libero spazio sul telefono
               return idb.put('rapporti', rap);
             });
           }
+          if (el.tipo === 'salvaIntervento' && r.doppione)
+            toast('Il rapporto ' + numLeg(el.dati.commessa) + ' era un doppione: lo stesso intervento era già stato salvato da un altro dispositivo' +
+              (r.valido ? ' con il numero ' + numLeg(r.valido) : '') + '. È stato annullato in automatico: non serve fare niente.', 12000);
           return dopo.then(function () { return idb.del('coda', el.id); }).then(passo);
         });
       });
@@ -1522,10 +1529,13 @@
     var st = ST(S());
     var ann = annullato(i) || !!(loc && loc.annullato);
     var nuovo = ann && interventiTutti().filter(function (x) { return x.Sostituisce === i.Commessa; })[0];
+    // doppione annullato in automatico (stesso intervento concluso su due dispositivi): non si rifa'
+    var auto = ann && doppione(i, loc);
     $('rStato').classList.toggle('annullato', ann);
     $('rStato').textContent = ann ? 'RAPPORTO ANNULLATO' + (i.AnnullatoIl ? ' il ' + dataIt(String(i.AnnullatoIl).slice(0, 10)) + String(i.AnnullatoIl).slice(10) : '') +
-        (i.AnnullatoDa ? ' da ' + i.AnnullatoDa : '') + (i.MotivoAnnullo ? '. Motivo: ' + i.MotivoAnnullo : '') + '. ' +
-        (nuovo ? 'Il rapporto valido è il ' + numLeg(nuovo.Commessa) + '.' : 'Il rapporto corretto non è ancora stato fatto.')
+        (auto ? ' in automatico' : i.AnnullatoDa ? ' da ' + i.AnnullatoDa : '') +
+        (i.MotivoAnnullo ? '. Motivo: ' + i.MotivoAnnullo : auto && loc && loc.doppioneDi ? '. Motivo: doppione del rapporto ' + numLeg(loc.doppioneDi) : '') + '. ' +
+        (auto ? 'Non va rifatto.' : nuovo ? 'Il rapporto valido è il ' + numLeg(nuovo.Commessa) + '.' : 'Il rapporto corretto non è ancora stato fatto.')
       : (inviato ? 'Salvato nel database e nella cartella Drive del ' + st.oggetto + '.' : 'Salvato sul telefono. Verrà inviato a Google appena c\'è connessione.' +
           coda.filter(function (c) { return c.tipo === 'salvaIntervento' && c.dati.commessa === i.Commessa && c.errore; }).map(function (c) { return ' Ultimo invio rifiutato: ' + c.errore + '.'; }).join('')) +
         (i.Sostituisce ? ' Sostituisce il rapporto annullato ' + numLeg(i.Sostituisce) + '.' : '');
@@ -1547,7 +1557,7 @@
     $('rAzioni').hidden = !haPdf;
     var puo = !ann && puoAnnullare(i);
     // annullato ma il rapporto corretto non è stato salvato (es. correzione lasciata a metà): si può rifare
-    var rifai = ann && !nuovo && puoRifare(i);
+    var rifai = ann && !nuovo && !auto && puoRifare(i);
     $('btnAnnullaRifai').hidden = !puo && !rifai; $('rAnnullaInfo').hidden = !puo;
     $('btnAnnullaRifai').textContent = rifai ? 'Rifai il rapporto corretto' : 'Annulla e rifai questo rapporto';
     if (puo) {
@@ -1598,8 +1608,10 @@
   };
 
   function puoRifare(i) {
+    if (doppione(i, rapportoLocale && rapportoLocale.commessa === i.Commessa ? rapportoLocale : null)) return false;
     return !!sess && (archivio.supervisore || i.Tecnico === sess.sigla || i.AnnullatoDa === sess.sigla);
   }
+  function doppione(i, loc) { return (!!i && i.AnnullatoDa === 'AUTOMATICO') || !!(loc && loc.doppioneDi); }
   function prossimaRevisione(c) {
     var base = String(c).replace(/-R\d+$/, ''), max = 0;
     interventiTutti().forEach(function (x) { var m = String(x.Commessa).match(/-R(\d+)$/); if (m && x.Commessa.indexOf(base + '-R') === 0) max = Math.max(max, Number(m[1])); });
@@ -2127,7 +2139,7 @@
     // primo tentativo andato a vuoto: riapro l'app, all'apertura la versione nuova parte da sola
     if (!sessionStorage.getItem('vp_aggRiprova')) {
       sessionStorage.setItem('vp_aggRiprova', '1');
-      passoAgg(80, 'Riapro l\'app…'); location.reload(); return;
+      passoAgg(80, 'Riapro l\'app…'); ricarica(); return;
     }
     // secondo tentativo: non insisto, si lavora con la versione di adesso
     sessionStorage.removeItem('vp_aggRiprova');
@@ -2150,7 +2162,7 @@
       $('aggObblTesto').textContent = 'La nuova versione non è ancora arrivata. Controlla la connessione e tocca Riprova.';
     }, 30000);
   }
-  $('btnAggRiprova').onclick = function () { location.reload(); };
+  $('btnAggRiprova').onclick = function () { ricarica(); };
   $('btnAggBanner').onclick = function () {
     if (vistaAttuale() === 'nuovo' && form && !confirm('Aggiornare adesso? L\'intervento che stai scrivendo resta salvato tra quelli non finiti nella pagina iniziale.')) return;
     $('btnAggBanner').disabled = true; $('btnAggBanner').textContent = 'Aggiorno...';
@@ -2186,7 +2198,7 @@
     if (!('serviceWorker' in navigator)) { controllaAggiornamenti(true); return; }
     navigator.serviceWorker.addEventListener('controllerchange', function () {
       if (!aggiornando) return;
-      clearTimeout(timerAgg); passoAgg(100, 'Fatto, riapro l\'app…'); location.reload();
+      clearTimeout(timerAgg); passoAgg(100, 'Fatto, riapro l\'app…'); ricarica();
     });
     navigator.serviceWorker.register('sw.js').then(function (reg) {
       regSW = reg;
@@ -2220,6 +2232,13 @@
     timerAgg = setTimeout(aggNonRiuscito, 30000);
   }
   avviaAggiornamenti();
+  // PC: chi chiude la finestra prima che i rapporti siano partiti riceve l'avviso del browser
+  // (cosi' non li ritrova "non finiti" su un altro dispositivo). Non scatta quando l'app si riapre da sola per aggiornarsi.
+  window.addEventListener('beforeunload', function (e) {
+    if (ricaricoIo || !sess) return;
+    if (!coda.some(function (c) { return c.tipo === 'salvaIntervento' && !c.errore; })) return;
+    e.preventDefault(); e.returnValue = '';
+  });
   window.addEventListener('pagehide', function () {
     // la pagina si sta ricaricando mentre si scrive: copia veloce di quello che non e' ancora salvato
     if (bozzaTimer && form && vistaAttuale() === 'nuovo') { try { sessionStorage.setItem('vp_bozzaUscita', JSON.stringify(form)); } catch (e) { /* troppo grande (foto) */ } }

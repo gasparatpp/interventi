@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- @versione 1.32 -->
+<!-- @versione 1.33 -->
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -87,6 +87,7 @@
         <input id="nMatricola" autocapitalize="characters" autocomplete="off">
       </label>
       <div id="nInfoMotore" class="info" hidden></div>
+      <div id="nAperti" class="avviso-simili" hidden></div>
       <label><span data-et="tipo">Tipo motore</span> <input id="nTipo" autocapitalize="characters" autocomplete="off"></label>
       <div class="solo-penta riga-due">
         <label>Tipo macchina <small>(facoltativo)</small> <input id="nMacchina" maxlength="60" autocomplete="off" placeholder="es. Konecranes"></label>
@@ -134,6 +135,7 @@
       <label>Nome di chi firma per il cliente <input id="nFirmatario"></label>
     </div>
 
+    <div id="nDoppione" class="avviso-simili" hidden></div>
     <p id="nErrore" class="errore"></p>
     <button id="btnSalva" class="grande primario">Salva e crea rapporto PDF</button>
     <button id="btnAnnulla" class="grande">Annulla</button>

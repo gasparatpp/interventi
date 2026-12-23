@@ -1,4 +1,4 @@
-/* @versione 1.32 */
+/* @versione 1.33 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -122,6 +122,7 @@ body.trucks .settore-nome { color: #3b4a3f; }
 .avviso-simili { background: #fff4e0; border: 1px solid var(--giallo); border-radius: 8px; padding: 8px 10px; margin: -4px 0 10px; font-size: 14px; }
 .avviso-simili .azioni { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
 .avviso-simili button { min-height: 40px; font-size: 14px; text-align: left; justify-content: flex-start; }
+.avviso-simili .sub { color: var(--grigio); font-size: 13px; margin-top: 4px; }
 
 /* annulla e rifai */
 .etichetta.annullato { background: var(--rosso); color: #fff; }

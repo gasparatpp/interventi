@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.32
+// @versione 1.33
 (function () {
   'use strict';
-  var VERSIONE = '1.32';
+  var VERSIONE = '1.33';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -961,20 +961,26 @@
   }
   function apriNuovo(matricola) {
     salvaSubito();
-    form = formVuoto();
+    form = formVuoto(); moduliNuovi[form.id] = 1;
     if (matricola) applicaMotore(matricola, true);
     vai('nuovo');
     mostraForm();
     rilevaPosizione(true);
+    if (matricola) controllaAperti();
   }
   function apriBozzaLocale(b) {
     salvaSubito();
     form = b; if (!form.settore) form.settore = S();
+    // ripreso dai non finiti: non è più un modulo appena aperto ("Apri quello già iniziato" non lo butta)
+    delete moduliNuovi[form.id];
+    $('nAperti').dataset.form = '';
     vai('nuovo'); mostraForm();
     toast('Intervento ripreso: continua da qui');
   }
   function mostraForm() {
     $('nSimili').hidden = true;
+    if ($('nAperti').dataset.form !== form.id) $('nAperti').hidden = true;
+    $('nDoppione').hidden = true;
     $('nCommessa').value = form.revisione ? numLeg(form.revisione) : prossimoNumero();
     $('nRevisione').hidden = !form.revisione;
     // senza numeri tenuti da parte (finiti senza internet) il numero è provvisorio: lo dico prima di dare il PDF al cliente
@@ -1148,7 +1154,7 @@
     $(id).addEventListener('input', function () { if (!form) return; form[CAMPI[id]] = this.value; salvaBozza(); });
   });
   $('nFotoPdf').onchange = function () { form.fotoNelPdf = this.checked; salvaBozza(); };
-  $('nMatricola').addEventListener('change', function () { applicaMotore(this.value, false); mostraForm(); salvaBozza(); });
+  $('nMatricola').addEventListener('change', function () { applicaMotore(this.value, false); mostraForm(); salvaBozza(); controllaAperti(); });
   $('nOre').addEventListener('input', controllaOre);
   $('nCliente').addEventListener('change', function () {
     var c = clientiTutti().filter(function (x) { return normT(x.RagioneSociale) === normT(form.cliente); })[0];
@@ -1339,6 +1345,15 @@
     else if (!form.lavori.trim()) err = 'Descrivi i lavori eseguiti';
     $('nErrore').textContent = err;
     if (err) return;
+    // rapporto quasi uguale a uno già fatto sulla stessa matricola/targa: chiedo prima di salvare
+    if (!form.revisione) {
+      var chiaveDop = form.id + '|' + form.matricola + '|' + form.data + '|' + testoConfronto(form.lavori);
+      if (doppioneAccettato !== chiaveDop) {
+        var dop = rapportiQuasiUguali(form);
+        if (dop.length) { mostraDoppione(dop, chiaveDop); return; }
+      }
+    }
+    $('nDoppione').hidden = true;
     if (!form.firmaCliente && !confirm('Manca la firma del cliente. Salvare lo stesso?')) return;
     var btn = this; btn.disabled = true; btn.textContent = 'Creo il rapporto...';
     // tipo macchina e rif. cliente: una riga sola, senza spazi in più (solo Volvo Penta)
@@ -1369,6 +1384,182 @@
       $('nErrore').textContent = 'Errore nel salvataggio: ' + e.message;
     }).finally(function () { btn.disabled = false; btn.textContent = 'Salva e crea rapporto PDF'; });
   };
+
+  /* ---------------- avvisi contro i rapporti doppi (app 1.33) ---------------- */
+  // 1) scrivendo una matricola/targa che ha già un intervento non finito: si può aprire quello invece di farne un altro
+  var apertiVisti = {};  // modulo -> matricola per cui il tecnico ha scelto "continua con questo nuovo"
+  function quandoBreve(iso) {
+    var d = iso ? new Date(iso) : null;
+    return d && !isNaN(d) ? d.toLocaleString('it-IT', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+  }
+  function controllaAperti() {
+    var box = $('nAperti');
+    if (!form || form.revisione) { box.hidden = true; return; }
+    var f = form, k = normM(f.matricola), sez = S();
+    if (!k || apertiVisti[f.id] === k) { box.hidden = true; return; }
+    bozzeLocali().then(function (loc) {
+      // nel frattempo il tecnico può aver già scelto (il tocco sul tasto fa partire anche questo controllo)
+      if (form !== f || normM(f.matricola) !== k || apertiVisti[f.id] === k || apriInCorso === f.id) return;
+      var qui = {}, righe = [];
+      loc.forEach(function (b) {
+        qui[b.id] = 1;
+        if (b.id === f.id || (b.settore || 'P') !== sez || normM(b.matricola) !== k) return;
+        righe.push({ id: b.id, agg: b.agg || '', qui: true, dove: 'su questo dispositivo', lavori: b.lavori || '' });
+      });
+      (archivio.bozze || []).forEach(function (b) {
+        if (b.Stato !== 'APERTA' || b.ID === f.id || qui[b.ID] || (b.Settore || 'P') !== sez || normM(b.Matricola) !== k) return;
+        var altrui = b.Tecnico && b.Tecnico !== sess.sigla ? String(b.Tecnico) : '';
+        righe.push({ id: b.ID, agg: b.Aggiornato || '', altrui: altrui, dove: altrui ? 'di ' + altrui + ' (lo può finire solo ' + altrui + ')' : 'iniziato su un altro dispositivo', lavori: b.Riassunto || '' });
+      });
+      if (!righe.length) { box.hidden = true; return; }
+      righe.sort(function (a, b) { return String(b.agg).localeCompare(String(a.agg)); });
+      var cosa = ST(sez).chiave.toLowerCase();
+      box.dataset.form = f.id;
+      box.innerHTML = '<b>' + (righe.length === 1 ? 'C\'è già un intervento non finito' : 'Ci sono già ' + righe.length + ' interventi non finiti') + ' su questa ' + esc(cosa) + '.</b>' +
+        righe.map(function (r, n) {
+          var quando = quandoBreve(r.agg), testo = String(r.lavori || '').replace(/\s+/g, ' ').slice(0, 90);
+          return '<div class="sub">' + esc(r.dove) + (quando ? ' · modificato il ' + esc(quando) : '') + (testo ? '<br>' + esc(testo) + (String(r.lavori).length > 90 ? '...' : '') : '') + '</div>' +
+            (r.altrui ? '' : '<div class="azioni"><button type="button" data-aperto="' + n + '">Apri quello già iniziato</button></div>');
+        }).join('') +
+        '<div class="azioni"><button type="button" data-aperto="nuovo">Continua con questo nuovo</button></div>';
+      box.onclick = function (e) {
+        var b = e.target.closest('button'); if (!b || !form || form.id !== f.id) return;
+        if (b.dataset.aperto === 'nuovo') { apertiVisti[f.id] = k; box.hidden = true; return; }
+        var r = righe[Number(b.dataset.aperto)];
+        if (r && !b.disabled) { box.querySelectorAll('button').forEach(function (x) { x.disabled = true; }); apriInvece(form, r); }
+      };
+      box.hidden = false;
+    }).catch(function () { /* senza elenco non avviso */ });
+  }
+  // apro l'intervento già iniziato. Il modulo nuovo si butta solo se è stato aperto adesso con "Nuovo intervento"
+  // e non c'è niente scritto a mano oltre alla matricola (i dati presi dal motore e la posizione non contano);
+  // altrimenti resta tra i non finiti. Se l'altro non si apre, il modulo resta com'è.
+  var moduliNuovi = {};  // moduli aperti con "Nuovo intervento" (non ripresi dai non finiti)
+  var apriInCorso = '';  // modulo per cui si sta aprendo l'intervento già iniziato
+  function moduloVuoto(f) {
+    if (!moduliNuovi[f.id]) return false;
+    var m = motoriTutti().filter(function (x) { return x.Matricola === normM(f.matricola); })[0] || {};
+    var auto = f.autoMacchina || {};
+    var aMano = function (v, daMotore) { return !!String(v || '').trim() && normT(v) !== normT(daMotore); };
+    return !String(f.lavori || '').trim() && !String(f.noteInterne || '').trim() && !String(f.oreMotore || '').trim() &&
+      !String(f.firmatario || '').trim() && !(f.foto || []).length && !f.firmaCliente &&
+      !aMano(f.cliente, m.Cliente) && !aMano(f.tipoMotore, m.TipoMotore) &&
+      !aMano(f.tipoMacchina, auto.tipoMacchina) && !aMano(f.rifCliente, auto.rifCliente);
+  }
+  function apriInvece(f0, r) {
+    var fid = f0.id, k = normM(f0.matricola), box = $('nAperti');
+    var riabilita = function () { box.querySelectorAll('button').forEach(function (x) { x.disabled = false; }); };
+    // il modulo è ancora quello di prima? (nel frattempo il tecnico può essere tornato indietro, aver cambiato matricola o salvato)
+    var ancora = function () {
+      return form && form.id === fid && vistaAttuale() === 'nuovo' && normM(form.matricola) === k && !$('btnSalva').disabled ? form : null;
+    };
+    clearTimeout(bozzaTimer); bozzaTimer = null;
+    apriInCorso = fid;
+    // intanto il modulo attuale resta salvato: se l'altro non si apre non si perde niente
+    idb.put('kv', f0, chiaveBozza(fid)).then(function () {
+      return idb.get('kv', chiaveBozza(r.id));
+    }).then(function (loc) {
+      if (bozzaUtile(loc)) return loc;
+      if (!navigator.onLine) throw new Error('Per aprire l\'intervento iniziato sull\'altro dispositivo serve la connessione');
+      toast('Apro l\'intervento...', 8000);
+      var srv = (archivio.bozze || []).filter(function (b) { return b.ID === r.id; })[0];
+      return scaricaBozza(chiaveBozza(r.id), r.id, false, srv && srv.Settore).then(function (n) {
+        if (!n) throw new Error('Quell\'intervento è già stato salvato o annullato');
+        return n;
+      });
+    }).then(function (n) {
+      apriInCorso = '';
+      var f = ancora();
+      if (!f) { $('toast').hidden = true; return; }
+      // decido adesso, con quello che il tecnico ha scritto mentre aspettava
+      clearTimeout(bozzaTimer); bozzaTimer = null;
+      var vuoto = moduloVuoto(f);
+      box.hidden = true; box.dataset.form = '';
+      form = null;
+      if (vuoto) {
+        idb.del('kv', chiaveBozza(fid)).then(function () {
+          // può essere già arrivato a Google: lo chiudo anche lì (come il tasto Annulla)
+          return idb.put('coda', { tipo: 'annullaBozza', dati: { id: fid }, creato: new Date().toISOString() });
+        }).then(function () { sincronizza(false); }).catch(function () {});
+      } else {
+        f.agg = new Date().toISOString();
+        idb.put('kv', f, chiaveBozza(fid)).then(pianificaCaricamento).catch(function () {});
+      }
+      apriBozzaLocale(n);
+      if (!vuoto) toast('Il modulo che stavi scrivendo resta tra gli interventi non finiti', 5000);
+    }).catch(function (e) {
+      apriInCorso = '';
+      riabilita();
+      toast(e && e.name === 'AbortError' ? 'Connessione troppo lenta, riprova' : (e && e.message) || 'Non riesco ad aprirlo', 5000);
+      if (ancora()) salvaBozza();
+    });
+  }
+
+  // 2) al salvataggio: un rapporto della stessa matricola/targa, negli ultimi 7 giorni, con i lavori quasi uguali
+  var GIORNI_DOPPIONE = 7, SOMIGLIANZA_DOPPIONE = 0.8, TESTO_CORTO_DOPPIONE = 30;
+  var doppioneAccettato = '';
+  // maiuscole, accenti, punteggiatura e spazi non contano
+  function testoConfronto(t) {
+    return String(t || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Z0-9]+/g, ' ').trim().slice(0, 3000);
+  }
+  function giorniTra(a, b) {
+    var x = Date.parse(String(a || '').slice(0, 10)), y = Date.parse(String(b || '').slice(0, 10));
+    return isNaN(x) || isNaN(y) ? Infinity : Math.abs(x - y) / 86400000;
+  }
+  function rapportiQuasiUguali(f) {
+    var k = normM(f.matricola), t = testoConfronto(f.lavori);
+    if (!k || !t) return [];
+    return interventiTutti().filter(function (i) {
+      if (annullato(i) || normM(i.Matricola) !== k || giorniTra(i.Data, f.data) > GIORNI_DOPPIONE) return false;
+      var u = testoConfronto(i.LavoriEseguiti);
+      if (!u) return false;
+      // fino al 20% di lettere diverse (errori di battitura, una parola cambiata);
+      // i testi corti ("Quarto tagliando" / "Quinto tagliando") contano solo se sono proprio uguali
+      var lung = Math.max(t.length, u.length);
+      var max = lung < TESTO_CORTO_DOPPIONE ? 0 : Math.floor((1 - SOMIGLIANZA_DOPPIONE) * lung);
+      return distanzaFascia(t, u, max) <= max;
+    });
+  }
+  // come distanza() ma guarda solo le lettere vicine (al massimo "max" di scarto): stesso risultato fino a max, molto più veloce
+  function distanzaFascia(a, b, max) {
+    var n = a.length, m = b.length, F = max + 1, i, j;
+    if (Math.abs(n - m) > max) return F;
+    var prec = new Array(m + 2), cur = new Array(m + 2);
+    for (j = 0; j <= m + 1; j++) prec[j] = j <= max && j <= m ? j : F;
+    for (i = 1; i <= n; i++) {
+      var da = Math.max(1, i - max), a2 = Math.min(m, i + max);
+      cur[0] = i <= max ? i : F;
+      var minRiga = cur[0];
+      cur[da - 1] = da - 1 === 0 ? cur[0] : F;
+      for (j = da; j <= a2; j++) {
+        var v = Math.min(prec[j] + 1, cur[j - 1] + 1, prec[j - 1] + (a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1));
+        cur[j] = v > F ? F : v;
+        if (cur[j] < minRiga) minRiga = cur[j];
+      }
+      cur[a2 + 1] = F;
+      if (minRiga > max) return F;
+      var t = prec; prec = cur; cur = t;
+    }
+    return prec[m] > F ? F : prec[m];
+  }
+  function mostraDoppione(lista, chiave) {
+    var box = $('nDoppione'), cosa = ST(S()).chiave.toLowerCase();
+    box.innerHTML = '<b>Sembra un doppione:</b> c\'è già ' + (lista.length === 1 ? 'un rapporto' : lista.length + ' rapporti') + ' sulla stessa ' + esc(cosa) + ' con i lavori quasi uguali.' +
+      lista.map(function (i) {
+        return '<div class="sub">' + esc(numLeg(i.Commessa)) + ' del ' + esc(dataIt(i.Data)) + (i.Tecnico ? ' · ' + esc(i.Tecnico) : '') + (i._locale && !i._inviato ? ' · da inviare' : '') + '</div>';
+      }).join('') +
+      '<div class="sub">Se è lo stesso intervento non salvarlo: il rapporto c\'è già. Per cancellare questo modulo tocca «Annulla» qui sotto.</div>' +
+      '<div class="azioni"><button type="button" data-dopp="torna">Torna al modulo (non salvare)</button>' +
+      '<button type="button" data-dopp="salva">Salva lo stesso</button></div>';
+    box.onclick = function (e) {
+      var b = e.target.closest('button'); if (!b) return;
+      box.hidden = true;
+      if (b.dataset.dopp === 'salva') { doppioneAccettato = chiave; $('btnSalva').click(); }
+      else toast('Non salvato: resta tra gli interventi non finiti', 4000);
+    };
+    box.hidden = false;
+    box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
 
   /* ---------------- PDF ---------------- */
   var immaginiCache = {};

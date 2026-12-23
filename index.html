@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- @versione 1.31 -->
+<!-- @versione 1.32 -->
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -88,6 +88,10 @@
       </label>
       <div id="nInfoMotore" class="info" hidden></div>
       <label><span data-et="tipo">Tipo motore</span> <input id="nTipo" autocapitalize="characters" autocomplete="off"></label>
+      <div class="solo-penta riga-due">
+        <label>Tipo macchina <small>(facoltativo)</small> <input id="nMacchina" maxlength="60" autocomplete="off" placeholder="es. Konecranes"></label>
+        <label>Rif. cliente <small>(facoltativo)</small> <input id="nRifCliente" maxlength="40" autocapitalize="characters" autocomplete="off" placeholder="es. RS16"></label>
+      </div>
       <label><span data-et="mis">Ore motore</span> <input id="nOre" type="number" inputmode="numeric" min="0"></label>
       <div id="nAvvisoOre" class="avviso-simili" hidden></div>
       <label>Cliente (ragione sociale) <input id="nCliente" autocomplete="off"></label>

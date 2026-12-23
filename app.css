@@ -1,4 +1,4 @@
-/* @versione 1.31 */
+/* @versione 1.32 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -165,3 +165,9 @@ body.con-banner #toast { bottom: 84px; }
 #dlgBio { width: min(92vw, 420px); }
 #dlgBio h3 { margin: 4px 0 8px; }
 #dlgBio p { margin: 0 0 14px; }
+
+/* tipo macchina e rif. cliente: solo Volvo Penta, affiancati se c'è spazio */
+body.trucks .solo-penta { display: none; }
+.riga-due { display: flex; gap: 10px; flex-wrap: wrap; }
+.riga-due > label { flex: 1 1 150px; min-width: 0; }
+.riga-due small { color: #6b7280; font-weight: normal; }

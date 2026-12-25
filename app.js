@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.33
+// @versione 1.34
 (function () {
   'use strict';
-  var VERSIONE = '1.33';
+  var VERSIONE = '1.34';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -20,6 +20,20 @@
     r.onsuccess = function () { ok(r.result); };
     r.onerror = function () { ko(r.error); };
   });
+  // una sola operazione su più archivi del dispositivo (es. togliere una bozza e mettere in coda il suo annullo):
+  // o vanno a buon fine tutte e due le cose o nessuna
+  function txPiu(stores, fn) {
+    return dbP.then(function (d) {
+      return new Promise(function (ok, ko) {
+        var t = d.transaction(stores, 'readwrite'), s = {};
+        stores.forEach(function (n) { s[n] = t.objectStore(n); });
+        try { fn(s); } catch (e) { try { t.abort(); } catch (e2) { /* già chiusa */ } ko(e); return; }
+        t.oncomplete = function () { ok(); };
+        t.onerror = function () { ko(t.error); };
+        t.onabort = function () { ko(t.error || new Error('Memoria del telefono piena?')); };
+      });
+    });
+  }
   function tx(store, modo, fn) {
     return dbP.then(function (d) {
       return new Promise(function (ok, ko) {
@@ -239,9 +253,10 @@
   }
 
   /* ---------------- sincronizzazione ---------------- */
-  var sincInCorso = false;
+  var sincInCorso = false, ultimaSincro = 0;
   function sincronizza(manuale) {
     if (!sess || sincInCorso) return Promise.resolve();
+    ultimaSincro = Date.now();
     if (!navigator.onLine) { aggiornaStato(); if (manuale) toast('Nessuna connessione: i dati restano sul telefono'); return Promise.resolve(); }
     sincInCorso = true; aggiornaStato();
     var errore = null, saltati = {}, giri = {};
@@ -256,7 +271,7 @@
         var corpo = {};
         if (el.tipo === 'salvaIntervento') corpo.intervento = el.dati;
         else if (el.tipo === 'salvaPromemoria') corpo.promemoria = el.dati;
-        else { corpo.id = el.dati.id; corpo.settore = el.dati.settore || 'P'; }
+        else { corpo.id = el.dati.id; corpo.settore = el.dati.settore || 'P'; if (el.dati.base !== undefined) corpo.base = el.dati.base; }
         return api(el.tipo, corpo, el.tipo === 'salvaIntervento' ? 180 : 40).then(function (r) {
           if (!r.ok && r.numeroOccupato && el.tipo === 'salvaIntervento' && (giri[el.id] = (giri[el.id] || 0) + 1) <= 3)
             return rinumera(el, r.prossimo).then(passo);
@@ -280,7 +295,13 @@
           }
           if (el.tipo === 'salvaIntervento' && r.doppione)
             toast('Il rapporto ' + numLeg(el.dati.commessa) + ' era un doppione: lo stesso intervento era già stato salvato da un altro dispositivo' +
-              (r.valido ? ' con il numero ' + numLeg(r.valido) : '') + '. È stato annullato in automatico: non serve fare niente.', 12000);
+              (r.valido ? ' con il numero ' + numLeg(r.valido) : '') + '. ' + (el.dati.firmaCliente === false ? 'Non era firmato dal cliente ed è stato annullato' : 'È stato annullato') +
+              ' in automatico: non serve fare niente.', 12000);
+          // dalla 1.27: il secondo rapporto dello stesso modulo, firmato dal cliente, non si annulla da solo: decide l'ufficio
+          if (el.tipo === 'salvaIntervento' && r.daDecidere)
+            toast('Attenzione: per questo intervento c\'era già il rapporto ' + numLeg(r.altro) + ', salvato da un altro dispositivo. ' +
+              (r.altroValido ? 'Il ' + numLeg(el.dati.commessa) + ' è firmato dal cliente e non è stato annullato: per ora valgono tutti e due, l\'ufficio deciderà quale annullare.'
+                             : 'Quello era annullato: vale il ' + numLeg(el.dati.commessa) + '.'), 15000);
           return dopo.then(function () { return idb.del('coda', el.id); }).then(passo);
         });
       });
@@ -884,12 +905,13 @@
       var righe = loc.filter(function (b) { return (b.settore || 'P') === sez; }).map(function (b) {
         qui[b.id] = 1;
         return { ID: b.id, Matricola: b.matricola, Cliente: b.cliente, Riassunto: String(b.lavori || '').replace(/\s+/g, ' ').slice(0, 100),
-          NumFoto: (b.foto || []).length, Aggiornato: b.agg || '', dove: 'su questo dispositivo' };
+          NumFoto: (b.foto || []).length, Aggiornato: b.agg || '',
+          dove: 'su questo dispositivo' + (b.copiaDi ? (b.copiaMotivo === 'conflitto' ? ' · DUE VERSIONI: da confrontare' : b.copiaStato === 'ANNULLATA' ? ' · modifiche rimaste fuori (cancellato altrove)' : ' · modifiche rimaste fuori dal rapporto') : '') };
       });
       (archivio.bozze || []).forEach(function (b) {
         if (b.Stato !== 'APERTA' || (b.Settore || 'P') !== sez || qui[b.ID]) return;
         var altrui = b.Tecnico && b.Tecnico !== sess.sigla;
-        righe.push(Object.assign({}, b, { altrui: altrui, dove: altrui ? 'di ' + b.Tecnico + ' (solo lettura)' : 'iniziato su un altro dispositivo' }));
+        righe.push(Object.assign({}, b, { altrui: altrui, dove: altrui ? 'di ' + b.Tecnico + ' (solo lettura)' : (b.Dispositivo ? 'ultima modifica su «' + b.Dispositivo + '»' : 'iniziato su un altro dispositivo') }));
       });
       righe.sort(function (a, b) { return String(b.Aggiornato).localeCompare(String(a.Aggiornato)); });
       $('hBozze').hidden = !righe.length;
@@ -976,6 +998,8 @@
     $('nAperti').dataset.form = '';
     vai('nuovo'); mostraForm();
     toast('Intervento ripreso: continua da qui');
+    // c'è anche su Google: guardo subito se un altro dispositivo l'ha cambiato (se sì e qui non si è ancora scritto, si aggiorna)
+    if ((archivio.bozze || []).some(function (x) { return x.ID === form.id; }) && navigator.onLine && Date.now() - ultimaSincro > 10000) sincronizza(false);
   }
   function mostraForm() {
     $('nSimili').hidden = true;
@@ -994,8 +1018,161 @@
     $('nFirmatario').value = form.firmatario; $('nFotoPdf').checked = form.fotoNelPdf !== false;
     $('nErrore').textContent = '';
     disegnaFoto(); disegnaPosizione(); disegnaFirme(); infoMotore(); controllaOre();
+    mostraCopia(); mostraAltroDisp();
+  }
+
+  /* ---------------- lo stesso intervento su due dispositivi (app 1.34) ---------------- */
+  // ultima modifica fatta su un altro dispositivo: se lì è già stato concluso senza internet, il rapporto non è ancora arrivato
+  function mostraAltroDisp() {
+    var box = $('nAltroDisp');
+    var s = form && !form.copiaDi && (archivio.bozze || []).filter(function (x) { return x.ID === form.id && x.Stato === 'APERTA'; })[0];
+    if (!s || s.DaQui !== false || !s.Dispositivo) { box.hidden = true; return; }
+    box.innerHTML = '<b>Ultima modifica fatta su «' + esc(s.Dispositivo) + '»</b>' + (s.Aggiornato ? ' il ' + esc(quandoBreve(s.Aggiornato)) : '') + '.' +
+      '<div class="sub">Se l\'hai già concluso lì ma il rapporto non è ancora arrivato, non salvarlo di nuovo qui: apri l\'app su quel dispositivo con internet, così lo manda.</div>';
+    box.hidden = false;
+  }
+  // il rapporto salvato altrove dallo stesso modulo (per confrontarlo con le modifiche rimaste fuori)
+  function rapportoDaBozza(id) {
+    var i = interventiTutti().filter(function (x) { return x.IDApp === id && !annullato(x); })[0];
+    return i ? { commessa: i.Commessa, data: i.Data, matricola: i.Matricola, tipoMotore: i.TipoMotore, tipoMacchina: i.TipoMacchina, rifCliente: i.RifCliente,
+      oreMotore: i.OreMotore, cliente: i.Cliente, indirizzoCliente: i.IndirizzoCliente, lavori: i.LavoriEseguiti, noteInterne: i.NoteInterne,
+      firmatario: i.Firmatario, nFoto: Number(i.NumFoto) || 0, daServer: true } : null;
+  }
+  function differenze(a, o) {
+    var st = ST(S()), out = [];
+    var t = function (x) { return String(x === undefined || x === null ? '' : x).replace(/\s+/g, ' ').trim(); };
+    [['data', 'Data'], ['matricola', st.chiave], ['tipoMotore', st.tipo], ['tipoMacchina', 'Tipo macchina'], ['rifCliente', 'Rif. cliente'],
+     ['oreMotore', st.mis], ['cliente', 'Cliente'], ['indirizzoCliente', 'Indirizzo'], ['noteInterne', 'Note interne'], ['firmatario', 'Firma per il cliente']
+    ].forEach(function (c) {
+      if (o.daServer && c[0] === 'data' && String(o.data).slice(0, 10) === String(a.data).slice(0, 10)) return;
+      if (t(a[c[0]]).toUpperCase() !== t(o[c[0]]).toUpperCase())
+        out.push(c[1] + ': qui «' + (t(a[c[0]]) || 'vuoto') + '», ' + (o.daServer ? 'nel rapporto' : 'nell\'altra') + ' «' + (t(o[c[0]]) || 'vuoto') + '»');
+    });
+    var righe = function (x) { return String(x || '').split(/\n+/).map(t).filter(Boolean); };
+    var ra = righe(a.lavori), rb = righe(o.lavori), ku = function (x) { return x.toUpperCase(); };
+    var ub = rb.map(ku), ua = ra.map(ku);
+    var soloA = ra.filter(function (x) { return ub.indexOf(ku(x)) < 0; }), soloB = rb.filter(function (x) { return ua.indexOf(ku(x)) < 0; });
+    if (soloA.length) out.push('Lavori solo qui: «' + soloA.join(' / ') + '»');
+    if (soloB.length) out.push('Lavori solo ' + (o.daServer ? 'nel rapporto' : 'nell\'altra') + ': «' + soloB.join(' / ') + '»');
+    var fa = (a.foto || []).length, fo = o.daServer ? o.nFoto : (o.foto || []).length;
+    if (fa !== fo) out.push('Foto: ' + fa + ' qui, ' + fo + (o.daServer ? ' nel rapporto' : ' nell\'altra'));
+    if (!o.daServer && !!a.firmaCliente !== !!o.firmaCliente) out.push('Firma del cliente: ' + (a.firmaCliente ? 'c\'è qui, non nell\'altra' : 'c\'è nell\'altra, non qui'));
+    return out;
+  }
+  function mostraCopia() {
+    var box = $('nCopia');
+    if (!form || !form.copiaDi) { box.hidden = true; return; }
+    var f = form, conf = f.copiaMotivo === 'conflitto';
+    (conf ? idb.get('kv', chiaveBozza(f.copiaDi)) : Promise.resolve(rapportoDaBozza(f.copiaDi))).then(function (o) {
+      if (form !== f) return;
+      var diff = o ? differenze(f, o) : [];
+      box.innerHTML = (conf
+        ? '<b>Due versioni dello stesso intervento.</b> Mentre lo cambiavi qui, è stato cambiato anche su ' + (f.copiaDa ? '«' + esc(f.copiaDa) + '»' : 'un altro dispositivo') +
+          '. Questa è la versione di questo dispositivo; l\'altra è tra gli «Interventi non finiti».'
+        : f.copiaStato === 'ANNULLATA'
+          ? '<b>Modifiche rimaste fuori.</b> Questo intervento è stato cancellato su un altro dispositivo, ma qui c\'erano modifiche che lì non si vedevano.'
+          : '<b>Modifiche rimaste fuori dal rapporto.</b> Questo intervento è già stato ' + (o ? 'salvato come rapporto ' + esc(numLeg(o.commessa)) : (f.copiaStato === 'SALVATA' ? 'salvato' : 'salvato o cancellato')) +
+            ' su un altro dispositivo, ma qui c\'erano modifiche che non sono nel rapporto.') +
+        (o ? (diff.length ? '<div class="sub">Differenze:</div><ul class="diff">' + diff.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>'
+                          : '<div class="sub">Nessuna differenza nei dati principali.</div>')
+           : '<div class="sub">' + (conf ? 'L\'altra versione non è su questo dispositivo: con internet compare tra gli «Interventi non finiti».'
+                 : f.copiaStato === 'ANNULLATA' ? 'Non c\'è nessun rapporto: l\'intervento originale è stato cancellato.'
+                 : 'Il rapporto non è ancora su questo dispositivo: con internet lo trovi nello storico.') + '</div>') +
+        (conf && f.copiaSu && f.copiaSu !== sess.dispositivo
+          ? '<div class="sub">Questa copia è nata su un altro dispositivo: la scelta si fa lì. Se non serve, cancellala con «Annulla».</div>'
+          : conf
+          ? '<div class="azioni"><button type="button" data-copia="questa">Tieni questa versione (cancella l\'altra)</button>' +
+            '<button type="button" data-copia="altra">Tieni l\'altra versione (cancella questa)</button></div>'
+          : '<div class="sub">' + (f.copiaStato === 'ANNULLATA' ? 'Se l\'intervento va fatto, tocca «È un altro intervento: tienilo».'
+                                  : 'Se queste modifiche servono, apri il rapporto, tocca «Annulla e rifai questo rapporto» e aggiungile lì. Poi cancella questo modulo.') + '</div>' +
+            '<div class="azioni"><button type="button" data-copia="cancella">Cancella queste modifiche</button>' +
+            '<button type="button" data-copia="tieni">È un altro intervento: tienilo</button></div>');
+      box.hidden = false;
+      box.onclick = function (e) {
+        var bt = e.target.closest('button'); if (!bt || form !== f) return;
+        sceltaCopia(f, bt.dataset.copia, o);
+      };
+    });
+  }
+  // annullo di un intervento non finito da mandare a Google, con la versione da cui si è partiti (base, dalla 1.34):
+  // se intanto un altro dispositivo aveva mandato modifiche più nuove, Google le tiene da parte e quel dispositivo chiede
+  function annulloInCoda(b) {
+    return { tipo: 'annullaBozza', dati: { id: b.id, base: b.serverAgg || '' }, creato: new Date().toISOString() };
+  }
+  function togliBozza(b) {
+    // cancella un intervento non finito qui e anche su Google, in UNA operazione (cancellazione e annullo in coda).
+    // L'annullo parte sempre, come con il tasto Annulla: se un invio è ancora in viaggio o la risposta si è persa,
+    // Google lo rifiuta quando arriva e l'intervento non ricompare (se a Google non c'è, resta solo un segno)
+    return txPiu(['kv', 'coda'], function (s) {
+      s.kv.delete(chiaveBozza(b.id));
+      s.coda.put(annulloInCoda(b));
+    });
+  }
+  function senzaCopia(b) {
+    ['copiaDi', 'copiaMotivo', 'copiaDa', 'copiaIl', 'copiaSu', 'copiaStato'].forEach(function (x) { delete b[x]; });
+    return b;
+  }
+  function sceltaCopia(f, cosa, o) {
+    var via = function () { clearTimeout(bozzaTimer); bozzaTimer = null; form = null; };
+    // se qualcosa non riesce si torna alla pagina iniziale (il modulo non resta a metà): la copia è ancora lì
+    var errore = function () {
+      toast('Non sono riuscito a completare la scelta: riprova', 6000);
+      if (!form) { pila = ['home']; mostra('home'); }
+    };
+    if (cosa === 'questa') {
+      if (!confirm('Tenere questa versione e cancellare l\'altra?')) return;
+      // questa versione torna a essere l'intervento originale (stesso codice): si manda partendo dalla versione
+      // confrontata, così se intanto l'altro dispositivo l'ha cambiata ancora il server non sovrascrive (nuovo confronto)
+      via();
+      // prima la copia si salva com'è adesso (con quello che si era appena scritto): se qualcosa non riesce non si perde
+      idb.put('kv', f, chiaveBozza(f.id)).then(function () { return idb.get('kv', chiaveBozza(f.copiaDi)); }).then(function (orig) {
+        var ok = orig && orig.id === f.copiaDi;
+        var n = senzaCopia(Object.assign({}, f, { id: f.copiaDi, agg: new Date().toISOString(), serverAgg: ok ? orig.serverAgg || '' : '' }));
+        // se l'originale era a sua volta una copia (copia di una copia), resta una copia da decidere come prima
+        if (ok && orig.copiaDi) ['copiaDi', 'copiaMotivo', 'copiaDa', 'copiaIl', 'copiaSu', 'copiaStato'].forEach(function (x) { if (x in orig) n[x] = orig[x]; });
+        delete n.caricataAgg; delete n.fotoSig;
+        // in UNA operazione: questa versione prende il posto dell'originale, la copia sparisce e il suo annullo va in coda
+        // (sempre: se un invio della copia è ancora in viaggio, Google lo rifiuta quando arriva)
+        return txPiu(['kv', 'coda'], function (s) {
+          s.kv.put(n, chiaveBozza(n.id));
+          s.kv.delete(chiaveBozza(f.id));
+          s.coda.put(annulloInCoda(f));
+        }).catch(function (e) {
+          // l'operazione non è riuscita (niente è cambiato): la copia resta, con quello che si era appena scritto
+          return idb.put('kv', f, chiaveBozza(f.id)).catch(function () {}).then(function () { throw e; });
+        }).then(function () {
+          form = n; delete moduliNuovi[f.id];
+          if (vistaAttuale() === 'nuovo') mostraForm();
+          toast('Tenuta questa versione: l\'altra è stata cancellata', 4000);
+          caricaBozze().then(function () { sincronizza(false); });
+        });
+      }).catch(errore);
+    } else if (cosa === 'altra') {
+      if (!confirm('Tenere l\'altra versione e cancellare questa?')) return;
+      via();
+      togliBozza(f).then(function () { return idb.get('kv', chiaveBozza(f.copiaDi)); }).then(function (b) {
+        sincronizza(false);
+        if (bozzaUtile(b)) { apriBozzaLocale(b); toast('Ora stai lavorando sull\'altra versione', 4000); }
+        else { indietro(); apriBozzaServer(f.copiaDi); }
+      }).catch(errore);
+    } else if (cosa === 'cancella') {
+      if (!confirm('Cancellare queste modifiche? ' + (o ? 'Il rapporto ' + numLeg(o.commessa) + ' resta com\'è.' : ''))) return;
+      via();
+      togliBozza(f).then(function () { sincronizza(false); }).catch(errore);
+      indietro();
+    } else if (cosa === 'tieni') {
+      // è un altro intervento: diventa un modulo normale. Se l'originale è diventato un rapporto, la firma del cliente
+      // va rifatta (era per quel rapporto); se l'originale è stato cancellato, questo è l'unico e la firma resta
+      var annullato = f.copiaStato === 'ANNULLATA';
+      senzaCopia(f);
+      var firma = !!f.firmaCliente && !annullato;
+      if (firma) f.firmaCliente = '';
+      salvaBozza(); mostraForm();
+      toast(firma ? 'Ora è un intervento a parte. La firma del cliente va rifatta.' : 'Ora è un intervento a parte.', 6000);
+    }
   }
   var bozzaTimer;
+  var salvandoId = '';  // intervento che si sta salvando come rapporto in questo momento (app 1.34)
   // ogni intervento non finito sta sul dispositivo con la sua chiave: bozza:<id>
   function chiaveBozza(id) { return 'bozza:' + id; }
   function salvaBozza() {
@@ -1031,8 +1208,8 @@
   }
   function bozzaUtile(b) { return !!(b && (b.matricola || b.lavori || (b.foto && b.foto.length))); }
   function firmaFoto(b) { return (b.foto || []).length + ':' + (b.foto || []).map(function (f) { return String(f.d || '').length; }).join(','); }
-  var caricaTimer, caricoInCorso = null;
-  function pianificaCaricamento() { clearTimeout(caricaTimer); caricaTimer = setTimeout(caricaBozze, 15000); }
+  var caricaTimer, caricoInCorso = null, riprovaTra = 0;
+  function pianificaCaricamento(ms) { clearTimeout(caricaTimer); caricaTimer = setTimeout(caricaBozze, typeof ms === 'number' ? ms : 15000); }
   function caricaBozze() {
     if (!sess || !navigator.onLine) return Promise.resolve();
     if (caricoInCorso) return caricoInCorso;
@@ -1041,22 +1218,35 @@
       return l.reduce(function (p, b) { return p.then(function () { return caricaBozza(chiaveBozza(b.id), false); }); }, Promise.resolve());
     })
       .catch(function () { /* senza campo riprovo alla prossima sincronizzazione */ })
-      .then(function () { caricoInCorso = null; });
+      .then(function () {
+        caricoInCorso = null;
+        // Google ha chiesto di riprovare: il prossimo giro parte da solo (anche se questo giro è durato più di un minuto)
+        if (riprovaTra) { var ms = riprovaTra; riprovaTra = 0; pianificaCaricamento(ms); }
+      });
     return caricoInCorso;
   }
   function metaBozza(b, agg, sig, serverAgg) { b.caricataAgg = agg; b.fotoSig = sig; b.serverAgg = serverAgg; }
   function caricaBozza(k, conFoto) {
     return idb.get('kv', k).then(function (b) {
-      if (!bozzaUtile(b) || !b.id || !b.agg || b.caricataAgg === b.agg) return;
+      if (!bozzaUtile(b) || !b.id || !b.agg || b.caricataAgg === b.agg || salvandoId === b.id) return;
       var sig = firmaFoto(b), invariate = !conFoto && b.fotoSig === sig;
       var d = Object.assign({}, b);
       delete d.caricataAgg; delete d.fotoSig; delete d.serverAgg;
       if (invariate) d.foto = [];
-      return api('salvaBozza', { bozza: { id: b.id, settore: b.settore === 'T' ? 'T' : 'P', dati: d, fotoInvariate: invariate } }, invariate ? 40 : 180).then(function (r) {
+      // base = versione del server da cui sono partite queste modifiche (dalla 1.34): se intanto un altro dispositivo
+      // ha salvato, il server non sovrascrive e risponde "conflitto"
+      return api('salvaBozza', { bozza: { id: b.id, settore: b.settore === 'T' ? 'T' : 'P', dati: d, fotoInvariate: invariate, base: b.serverAgg || '' } }, invariate ? 40 : 180).then(function (r) {
         if (r && r.servonoFoto) return caricaBozza(k, true);
-        if (r && r.chiusa) return scartaBozzaLocale(k, b.id, 'Questo intervento è già stato salvato o annullato su un altro dispositivo');
+        // Google momentaneamente occupato (dalla 1.27): non ha scritto niente, riprovo tra un minuto
+        if (r && r.riprova) { riprovaTra = 60000; return; }
+        // si sta salvando proprio adesso come rapporto: decide il rapporto (Google segna le modifiche rimaste fuori)
+        if (salvandoId === b.id && r && (r.chiusa || r.conflitto)) return;
+        // qui c'erano modifiche non ancora arrivate: non si buttano, diventano una copia da confrontare
+        if (r && r.chiusa) return dividiBozza(k, b.id, 'chiusa', { stato: r.stato });
+        if (r && r.conflitto) return dividiBozza(k, b.id, 'conflitto', { da: r.dispositivo });
         if (!r || !r.ok) return;
         if (form && form.id === b.id) metaBozza(form, b.agg, sig, r.aggiornato);
+        segnaBozzaQui(b.id, r.aggiornato);
         return idb.get('kv', k).then(function (cur) {
           if (!cur || cur.id !== b.id) return;
           metaBozza(cur, b.agg, sig, r.aggiornato);
@@ -1065,12 +1255,85 @@
       });
     });
   }
-  function scartaBozzaLocale(k, id, msg) {
-    return idb.get('kv', k).then(function (cur) {
-      if (!cur || cur.id !== id) return;
-      if (form && form.id === id) { form = null; if (vistaAttuale() === 'nuovo') { pila = ['home']; mostra('home'); } }
-      return idb.del('kv', k).then(function () { if (msg) toast(msg, 5000); });
+  // l'intervento è stato salvato o annullato su un altro dispositivo: qui si toglie, ma se qui ci sono modifiche
+  // non ancora arrivate a Google diventano una copia (la decisione si prende dentro dividiBozza, in un'operazione sola)
+  function scartaBozzaLocale(k, id, msg, stato) {
+    return dividiBozza(k, id, 'chiusa', { stato: stato || '', msg: msg });
+  }
+  // dopo una divisione per conflitto la versione dell'altro dispositivo non è arrivata: tolgo l'originale di qui
+  // (le sue modifiche sono nella copia) solo se è ancora quello segnato come già mandato e non è aperto
+  function togliSeGiaInviata(k, id) {
+    return tx('kv', 'readwrite', function (st) {
+      var g = st.get(k);
+      g.onsuccess = function () {
+        var cur = g.result;
+        if (cur && cur.id === id && cur.caricataAgg === cur.agg && !(form && form.id === id)) st.delete(k);
+      };
     });
+  }
+  // le modifiche fatte qui non possono più andare nella bozza originale: è stata cambiata anche su un altro dispositivo
+  // (conflitto) oppure è già stata salvata o annullata altrove (chiusa). Diventano un intervento non finito a parte,
+  // con l'elenco delle differenze: niente si perde e il tecnico sceglie quale versione tenere (app 1.34)
+  function dividiBozza(k, id, motivo, info) {
+    info = info || {};
+    var c = null, cur = null, prima = null, aperto = false, scartata = false;
+    // controllo e divisione in UNA operazione: due avvisi quasi insieme (invio e sincronizzazione) non fanno due copie,
+    // e il modulo aperto passa alla copia nello stesso istante in cui la copia nasce (nessun tasto perso in mezzo)
+    return tx('kv', 'readwrite', function (st) {
+      var g = st.get(k);
+      g.onsuccess = function () {
+        cur = g.result;
+        if (!cur || cur.id !== id) return;
+        aperto = !!(form && form.id === id);
+        var base = aperto ? form : cur;
+        // tutto quello che c'è qui è già arrivato a Google?
+        var inviate = cur.caricataAgg === cur.agg && (!aperto || (!bozzaTimer && form.caricataAgg === form.agg && form.agg === cur.agg));
+        // conflitto già diviso (l'originale non ha più niente da mandare): niente seconda copia
+        if (motivo === 'conflitto' && inviate) return;
+        // chiusa altrove e qui niente di nuovo (e Google non ha tenuto da parte modifiche di qui): si toglie e basta
+        if (motivo === 'chiusa' && ((inviate && !info.fuori) || !bozzaUtile(base))) { st.delete(k); scartata = true; return; }
+        if (aperto) { clearTimeout(bozzaTimer); bozzaTimer = null; }
+        var srv = (archivio.bozze || []).filter(function (x) { return x.ID === id; })[0] || {};
+        var ora = new Date().toISOString();
+        c = Object.assign({}, base, { id: nuovoId(), agg: ora, copiaDi: id, copiaMotivo: motivo, copiaIl: ora, copiaSu: sess.dispositivo || '',
+          copiaDa: motivo === 'conflitto' ? info.da || srv.Dispositivo || '' : '', copiaStato: motivo === 'chiusa' ? info.stato || srv.Stato || '' : '' });
+        delete c.caricataAgg; delete c.fotoSig; delete c.serverAgg;
+        // la copia entra e l'originale non ha più niente da mandare (chiusa: sparisce). Se l'app si chiude qui,
+        // al prossimo giro l'originale si aggiorna da Google e la divisione non si ripete
+        st.put(c, chiaveBozza(c.id));
+        if (motivo === 'conflitto') st.put(Object.assign({}, cur, { caricataAgg: cur.agg }), k); else st.delete(k);
+        if (aperto) { prima = form; form = c; delete moduliNuovi[id]; }
+      };
+    }).catch(function (e) {
+      // la memoria del dispositivo non ha accettato la divisione: il modulo resta quello di prima
+      if (c && form === c) { form = prima; salvaBozza(); }
+      throw e;
+    }).then(function () {
+      if (scartata) {
+        if (form && form.id === id) { form = null; if (vistaAttuale() === 'nuovo') { pila = ['home']; mostra('home'); } }
+        if (info.msg) toast(info.msg, 5000);
+        return;
+      }
+      if (!c) return;
+      if (aperto) $('nAltroDisp').hidden = true;
+      return Promise.resolve(motivo === 'conflitto' ? scaricaBozza(k, id, false, cur.settore).catch(function () { return togliSeGiaInviata(k, id); }) : null).then(function () {
+        pianificaCaricamento();
+        if (aperto && form === c) mostraCopia();
+        if (vistaAttuale() === 'home') disegnaBozze();
+        toast(motivo === 'conflitto'
+          ? 'Questo intervento è stato cambiato anche su un altro dispositivo: ora ci sono due versioni tra gli «Interventi non finiti». Aprine una e scegli quale tenere.'
+          : 'Questo intervento è già stato salvato o annullato su un altro dispositivo, ma qui c\'erano modifiche che non erano arrivate: le trovi tra gli «Interventi non finiti».', 9000);
+      });
+    });
+  }
+  // dopo un invio riuscito: l'ultima modifica sul server ora è di questo dispositivo
+  function segnaBozzaQui(id, agg) {
+    (archivio.bozze || []).forEach(function (x) { if (x.ID === id) { x.DaQui = true; if (agg) x.Aggiornato = agg; } });
+  }
+  // il modulo aperto (o la sua copia sul dispositivo) ha modifiche che il server non ha ancora
+  function modificheQui(b) {
+    var loc = form && form.id === b.id ? form : b;
+    return !!(loc.agg && loc.caricataAgg !== loc.agg) || !!(form && form.id === b.id && bozzaTimer);
   }
   // dopo la sincronizzazione: tolgo le bozze già finite altrove e prendo quelle cambiate su un altro dispositivo
   function controllaBozze() {
@@ -1080,22 +1343,52 @@
       return l.reduce(function (p, b) {
         return p.then(function () {
           var s = server[b.id], k = chiaveBozza(b.id);
-          if (!s) return;
-          if (s.Stato !== 'APERTA') return scartaBozzaLocale(k, b.id, 'Un intervento non finito è stato salvato o annullato su un altro dispositivo');
-          var senzaModificheLocali = !b.agg || b.caricataAgg === b.agg;
-          if (s.Aggiornato > (b.serverAgg || '') && senzaModificheLocali) return scaricaBozza(k, b.id, true, s.Settore);
+          if (!s || salvandoId === b.id) return;
+          var qui = modificheQui(b);
+          // chiusa altrove: le modifiche di qui non ancora arrivate, o arrivate ma rimaste fuori dal rapporto
+          // (Google le ha tenute da parte: l'ultima versione era di questo dispositivo), diventano una copia
+          if (s.Stato !== 'APERTA') return dividiBozza(k, b.id, 'chiusa', { stato: s.Stato, fuori: !!(s.ModificheFuori && s.DaQui),
+            msg: 'Un intervento non finito è stato salvato o annullato su un altro dispositivo' });
+          // le modifiche di qui partono al prossimo invio: se il server ha intanto una versione più nuova, sarà un conflitto
+          if (s.Aggiornato > (b.serverAgg || '') && !qui) return scaricaBozza(k, b.id, true, s.Settore);
         });
       }, Promise.resolve());
     }).catch(function () {});
   }
   function scaricaBozza(k, id, soloSeAperta, settoreServer) {
-    return api('leggiBozza', { id: id }, 120).then(function (r) {
-      if (!r.ok) { if (r.chiusa) return scartaBozzaLocale(k, id, ''); throw new Error(r.errore || 'Bozza non disponibile'); }
+    var esisteva = false;
+    return idb.get('kv', k).then(function (p) {
+      esisteva = !!(p && p.id === id);
+      return api('leggiBozza', { id: id }, 120);
+    }).then(function (r) {
+      if (salvandoId === id) return null;
+      if (!r.ok) { if (r.chiusa) return scartaBozzaLocale(k, id, '', r.stato).then(function () { return null; }); throw new Error(r.errore || 'Bozza non disponibile'); }
       var n = r.bozza; n.id = id; if (!n.agg) n.agg = r.aggiornato; if (!n.settore) n.settore = settoreServer === 'T' ? 'T' : (settoreServer || S());
       metaBozza(n, n.agg, firmaFoto(n), r.aggiornato);
-      if (soloSeAperta && form && form.id === id && vistaAttuale() === 'nuovo') { form = n; mostraForm(); toast('Bozza aggiornata con le modifiche fatte sull\'altro dispositivo'); }
-      else if (form && form.id === id) form = n;
-      return idb.put('kv', n, k).then(function () { return n; });
+      // il modulo aperto si sostituisce solo se intanto non si è scritto niente (altrimenti al prossimo invio è un conflitto)
+      var aperto = !!(form && form.id === id);
+      var fermo = aperto && !bozzaTimer && (!form.agg || form.agg === form.caricataAgg);
+      if (aperto && !fermo) return form;
+      // sul dispositivo si scrive solo se la copia di qui non ha modifiche da mandare e non è stata cancellata
+      // intanto (controllo e scrittura insieme); altrimenti resta quella di qui
+      var tenuta, ridisegna = false;
+      return tx('kv', 'readwrite', function (st) {
+        var g = st.get(k);
+        g.onsuccess = function () {
+          var cur = g.result, c = cur && cur.id === id ? cur : null;
+          if (c && c.agg && c.caricataAgg !== c.agg) { tenuta = c; return; }
+          if (!c && esisteva) { tenuta = null; return; }
+          st.put(n, k);
+          // il modulo aperto: ricontrollo adesso che intanto non si sia scritto niente
+          var ancoraFermo = !!(form && form.id === id) && !bozzaTimer && (!form.agg || form.agg === form.caricataAgg);
+          if (!ancoraFermo) return;
+          // il modulo aperto prende la versione nuova e si ridisegna (lo schermo non deve mostrare valori vecchi)
+          form = n; ridisegna = vistaAttuale() === 'nuovo';
+        };
+      }).then(function () {
+        if (ridisegna && form === n) { mostraForm(); toast('Bozza aggiornata con le modifiche fatte sull\'altro dispositivo'); }
+        return tenuta === undefined ? n : tenuta;
+      });
     });
   }
   function apriBozzaServer(id) {
@@ -1331,15 +1624,21 @@
     if ((form.lavori || form.foto.length || form.matricola) && !confirm(form.revisione ?
       'Cancellare questa correzione? Il rapporto ' + numLeg(form.sostituisce) + ' resta comunque ANNULLATO.' : 'Cancellare questo intervento non salvato?')) return;
     // se l'intervento può essere già arrivato a Google, lo cancello anche lì
-    var annullata = form.id && (form.caricataAgg || bozzaUtile(form)) ? form.id : '';
+    var annullata = form.id && (form.caricataAgg || bozzaUtile(form)) ? form.id : '', base = form.serverAgg || '';
     clearTimeout(bozzaTimer);
     var chiave = chiaveBozza(form.id);
     form = null; idb.del('kv', chiave); indietro();
-    if (annullata) idb.put('coda', { tipo: 'annullaBozza', dati: { id: annullata }, creato: new Date().toISOString() }).then(function () { sincronizza(false); });
+    if (annullata) idb.put('coda', annulloInCoda({ id: annullata, serverAgg: base })).then(function () { sincronizza(false); });
   };
 
   $('btnSalva').onclick = function () {
     var err = '';
+    // copia nata da due versioni dello stesso intervento: prima si sceglie (riquadro in alto), poi si salva
+    if (form.copiaDi) {
+      $('nErrore').textContent = 'Prima scegli cosa fare di questa copia (riquadro giallo in alto), poi salva.';
+      $('nCopia').scrollIntoView({ block: 'center' });
+      return;
+    }
     form.matricola = normM(form.matricola);
     if (!form.matricola) err = S() === 'T' ? 'Manca la targa' : 'Manca la matricola del motore';
     else if (!form.lavori.trim()) err = 'Descrivi i lavori eseguiti';
@@ -1356,6 +1655,7 @@
     $('nDoppione').hidden = true;
     if (!form.firmaCliente && !confirm('Manca la firma del cliente. Salvare lo stesso?')) return;
     var btn = this; btn.disabled = true; btn.textContent = 'Creo il rapporto...';
+    var f0 = form;
     // tipo macchina e rif. cliente: una riga sola, senza spazi in più (solo Volvo Penta)
     var corto = function (x, n) { return S() === 'T' ? '' : String(x || '').replace(/\s+/g, ' ').trim().slice(0, n); };
     var r = Object.assign({}, form, {
@@ -1365,25 +1665,42 @@
     });
     var pref = r.commessa.slice(0, r.commessa.lastIndexOf('-') + 1);
     if (!r.revisione) localStorage.setItem('vp_num_' + pref, String(Math.max(Number(localStorage.getItem('vp_num_' + pref)) || 0, Number(r.commessa.slice(pref.length)) || 0)));
+    // finché il rapporto non è salvato, questo intervento non si manda, non si divide e non si aggiorna da Google
+    salvandoId = f0.id;
     creaPdf(r).then(function (pdf) {
       r.pdf = pdf;
       var perServer = { settore: r.settore, commessa: r.commessa, data: r.data, matricola: r.matricola, tipoMotore: r.tipoMotore, oreMotore: r.oreMotore,
         tipoMacchina: r.settore === 'T' ? '' : r.tipoMacchina || '', rifCliente: r.settore === 'T' ? '' : r.rifCliente || '',
         cliente: r.cliente, indirizzoCliente: r.indirizzoCliente, lavori: r.lavori, noteInterne: r.noteInterne, firmatario: r.firmatario,
-        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf, bozzaId: r.id || '', sostituisce: r.sostituisce || '' };
-      return idb.put('rapporti', r).then(function () { return idb.put('coda', { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }); });
-    }).then(function () {
-      clearTimeout(bozzaTimer);
-      var chiave = chiaveBozza(r.id);
-      form = null;
-      return idb.del('kv', chiave);
+        lat: r.lat, lon: r.lon, precisione: r.precisione, luogo: r.luogo, foto: r.foto.map(function (f) { return f.d; }), pdf: pdf, bozzaId: r.id || '', sostituisce: r.sostituisce || '',
+        firmaCliente: !!r.firmaCliente, bozzaBase: f0.serverAgg || '' };
+      // da qui il modulo non si scrive più (una modifica arrivata adesso ricreerebbe l'intervento non finito)
+      clearTimeout(bozzaTimer); bozzaTimer = null; form = null;
+      return salvaRapportoLocale(r, { tipo: 'salvaIntervento', dati: perServer, creato: r.creato }, chiaveBozza(r.id)).catch(function (e) {
+        if (!form) form = f0;
+        throw e;
+      });
     }).then(caricaLocale).then(function () {
       apriRapporto(r.commessa, true);
       sincronizza(false);
     }).catch(function (e) {
       $('nErrore').textContent = 'Errore nel salvataggio: ' + e.message;
-    }).finally(function () { btn.disabled = false; btn.textContent = 'Salva e crea rapporto PDF'; });
+    }).finally(function () { salvandoId = ''; btn.disabled = false; btn.textContent = 'Salva e crea rapporto PDF'; });
   };
+
+  // rapporto, invio in coda e cancellazione dell'intervento non finito in UNA sola operazione: o tutto o niente
+  // (se il telefono si spegne a metà non resta un rapporto "salvato sul telefono" che non parte mai)
+  function salvaRapportoLocale(r, el, chiave) {
+    return dbP.then(function (d) {
+      return new Promise(function (ok, ko) {
+        var t = d.transaction(['rapporti', 'coda', 'kv'], 'readwrite');
+        t.objectStore('rapporti').put(r); t.objectStore('coda').put(el); t.objectStore('kv').delete(chiave);
+        t.oncomplete = function () { ok(); };
+        t.onerror = function () { ko(t.error); };
+        t.onabort = function () { ko(t.error || new Error('Memoria del telefono piena?')); };
+      });
+    });
+  }
 
   /* ---------------- avvisi contro i rapporti doppi (app 1.33) ---------------- */
   // 1) scrivendo una matricola/targa che ha già un intervento non finito: si può aprire quello invece di farne un altro
@@ -1479,7 +1796,7 @@
       if (vuoto) {
         idb.del('kv', chiaveBozza(fid)).then(function () {
           // può essere già arrivato a Google: lo chiudo anche lì (come il tasto Annulla)
-          return idb.put('coda', { tipo: 'annullaBozza', dati: { id: fid }, creato: new Date().toISOString() });
+          return idb.put('coda', annulloInCoda({ id: fid, serverAgg: f.serverAgg }));
         }).then(function () { sincronizza(false); }).catch(function () {});
       } else {
         f.agg = new Date().toISOString();
@@ -2441,7 +2758,9 @@
   window.addEventListener('online', function () { aggiornaStato(); sincronizza(false); });
   window.addEventListener('offline', aggiornaStato);
   setInterval(function () { if (coda.some(function (c) { return !c.errore; })) sincronizza(false); }, 120000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) { sincronizza(false); controllaAggiornamenti(); } else caricaBozze(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) { sincronizza(false); controllaAggiornamenti(); } else Promise.resolve(salvaSubito()).then(caricaBozze); });
+  // PC: la finestra resta visibile dietro le altre e non si "riapre": sincronizzo quando torna in primo piano (al massimo una volta al minuto)
+  window.addEventListener('focus', function () { if (sess && !document.hidden && Date.now() - ultimaSincro > 60000) sincronizza(false); });
   window.addEventListener('online', function () { controllaAggiornamenti(true); });
   // l'app si e' appena aggiornata? (prima volta con la 1.28: se c'era gia' un accesso, veniva da una versione precedente)
   var verVista = localStorage.getItem('vp_verVista');

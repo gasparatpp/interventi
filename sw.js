@@ -1,14 +1,14 @@
 // Tiene l'app sul dispositivo: si apre subito dalla copia salvata, anche senza campo.
 // Le versioni nuove si scaricano in sottofondo e partono quando l'app lo chiede
 // (tocco su "Aggiorna", oppure da sola se l'aggiornamento e' obbligatorio).
-var VER = '1.33';
+var VER = '1.34';
 var CACHE = 'interventi-vp-' + VER;
 // libreria PDF da CDN, controllata con impronta SRI nella pagina
 var JSPDF = 'https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js';
 // icone e manifest con ?v=3: GitHub non puo' dare una copia vecchia di un indirizzo mai chiesto prima
 // (la pagina li trova lo stesso grazie a ignoreSearch, piu' sotto)
 var FILE = ['./', 'index.html', 'app.css', 'app.js', 'config.js', 'manifest.webmanifest?v=3', 'icona-192.png?v=3', 'icona-512.png?v=3', 'icona-180.png?v=3', 'icona-512-mask.png?v=3', 'logo-penta.png', 'logo-trucks.png'];
-// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.33"):
+// questi devono essere tutti della stessa versione (dentro c'e' scritto "@versione 1.34"):
 // se GitHub da' ancora un file vecchio, l'installazione si ferma e si riprova piu' tardi
 var CONTROLLATI = ['./', 'index.html', 'app.css', 'app.js'];
 

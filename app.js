@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.34
+// @versione 1.35
 (function () {
   'use strict';
-  var VERSIONE = '1.34';
+  var VERSIONE = '1.35';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -2594,6 +2594,14 @@
   // - obbligatoria (importante o di sicurezza): nel file versione.json la "minima" e' piu' alta di questa
   //   versione, oppure Google rifiuta questa versione. L'app resta bloccata finche' non si e' aggiornata.
   var regSW = null, swNuovo = null, aggiornando = false, ultimoControlloAgg = 0, timerObbl = null, timerAgg = null, vuoleAgg = false;
+  // dalla 1.35: subito dopo una pubblicazione GitHub puo' dare per qualche minuto i file vecchi e lo scaricamento si ferma;
+  // allora riprovo da solo dopo 3 minuti (al massimo 5 volte di fila)
+  var riprovaAggN = 0, timerRiprovaAgg = null, versioneSito = '';
+  function riprovaAgg() {
+    if (timerRiprovaAgg || riprovaAggN >= 5 || swNuovo) return;
+    riprovaAggN++;
+    timerRiprovaAgg = setTimeout(function () { timerRiprovaAgg = null; controllaAggiornamenti(true); }, 180000);
+  }
   function confrontaVersioni(a, b) {
     var x = String(a || '0').split('.'), y = String(b || '0').split('.');
     for (var i = 0; i < Math.max(x.length, y.length); i++) {
@@ -2618,9 +2626,15 @@
     var sw = regSW ? regSW.update().catch(function () {}) : Promise.resolve();
     var info = fetch('versione.json?t=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (v) { if (v && v.minima) { segnaMinima(v.minima); if (obbligatorio()) mostraObbligatorio(); } })
+      .then(function (v) {
+        if (v && v.versione) versioneSito = String(v.versione);
+        if (v && v.minima) { segnaMinima(v.minima); if (obbligatorio()) mostraObbligatorio(); }
+      })
       .catch(function () {});
-    return Promise.all([sw, info]);
+    return Promise.all([sw, info]).then(function () {
+      // il sito dice che c'e' una versione piu' nuova, ma non si sta scaricando niente: riprovo tra poco
+      if (versioneSito && confrontaVersioni(VERSIONE, versioneSito) < 0 && !swNuovo && !(regSW && (regSW.installing || regSW.waiting))) riprovaAgg();
+    });
   }
   // chiede alla versione scaricata che numero e'
   function versioneDiSW(w) {
@@ -2639,7 +2653,7 @@
       if (v && v === VERSIONE) { w.postMessage({ tipo: 'attiva' }); disegnaAgg(); return; }
       // una versione PIU' VECCHIA (copia vecchia di GitHub): non la propongo, e tra un minuto riscarico quella giusta
       if (v && confrontaVersioni(v, VERSIONE) < 0) { setTimeout(function () { controllaAggiornamenti(true); }, 60000); disegnaAgg(); return; }
-      swNuovo = w;
+      swNuovo = w; riprovaAggN = 0; clearTimeout(timerRiprovaAgg); timerRiprovaAgg = null;
       if (avvio || obbligatorio() || vuoleAgg) applicaAggiornamento();
       else { $('aggBanner').hidden = false; document.body.classList.add('con-banner'); }
       disegnaAgg();
@@ -2746,7 +2760,11 @@
       reg.addEventListener('updatefound', function () {
         var w = reg.installing;
         if (!w) return;
-        w.addEventListener('statechange', function () { if (w.state === 'installed' && navigator.serviceWorker.controller) nuovoSW(w); });
+        w.addEventListener('statechange', function () {
+          if (w.state === 'installed' && navigator.serviceWorker.controller) nuovoSW(w);
+          // scaricamento non riuscito (es. GitHub da' ancora i file vecchi): riprovo da solo tra qualche minuto
+          else if (w.state === 'redundant' && !reg.installing && !reg.waiting) riprovaAgg();
+        });
       });
       controllaAggiornamenti(true);
     }).catch(function () { controllaAggiornamenti(true); });
@@ -2762,6 +2780,10 @@
   // PC: la finestra resta visibile dietro le altre e non si "riapre": sincronizzo quando torna in primo piano (al massimo una volta al minuto)
   window.addEventListener('focus', function () { if (sess && !document.hidden && Date.now() - ultimaSincro > 60000) sincronizza(false); });
   window.addEventListener('online', function () { controllaAggiornamenti(true); });
+  // dalla 1.35: l'app resta aperta per ore (soprattutto sul PC) e non si "riapre": cerco gli aggiornamenti
+  // anche ogni 30 minuti mentre si vede e quando la finestra torna in primo piano (al massimo una volta al minuto)
+  setInterval(function () { if (!document.hidden) controllaAggiornamenti(); }, 30 * 60000);
+  window.addEventListener('focus', function () { if (!document.hidden) controllaAggiornamenti(); });
   // l'app si e' appena aggiornata? (prima volta con la 1.28: se c'era gia' un accesso, veniva da una versione precedente)
   var verVista = localStorage.getItem('vp_verVista');
   var avvisoVersione = (verVista ? confrontaVersioni(verVista, VERSIONE) < 0 : !!localStorage.getItem('vp_sess')) ? 'App aggiornata alla versione ' + VERSIONE : '';

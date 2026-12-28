@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.35
+// @versione 1.36
 (function () {
   'use strict';
-  var VERSIONE = '1.35';
+  var VERSIONE = '1.36';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -630,17 +630,69 @@
   }
 
   /* ---------------- sicurezza: attivazione, PIN, blocco ---------------- */
-  // il link di attivazione porta codice e server dopo il simbolo # (non arriva a nessun server)
-  (function () {
-    var m = location.hash.match(/^#attiva=([A-Z0-9-]+)\.([A-Za-z0-9_=-]+)$/i);
-    if (!m) return;
+  // iPhone e iPad: aperta nel browser (Safari) i dati sono separati da quelli dell'icona "app web" della schermata Home
+  // e Safari li puo' cancellare dopo qualche giorno senza aprire l'app; l'icona come app web no
+  var IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  var APPWEB = navigator.standalone === true || !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+  var IOS_BROWSER = IOS && !APPWEB;
+  var linkAttivazione = '';  // il link aperto qui, da copiare per l'icona (iPhone)
+  // il link di attivazione porta codice e server dopo il simbolo # (non arriva a nessun server).
+  // Si puo' anche incollare il link intero nel campo del codice (app web su iPhone: il link aperto in Safari non arriva all'icona)
+  var RE_LINK = /#attiva=([A-Z0-9-]+)\.([A-Za-z0-9_=-]+)/ig;
+  var RE_SERVER = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$|^http:\/\/localhost[:\/]/;
+  function usaLinkAttivazione(testo) {
+    // piu' link nel testo incollato: vale l'ultimo (di solito il piu' recente)
+    var m = null, t; RE_LINK.lastIndex = 0;
+    while ((t = RE_LINK.exec(String(testo || '')))) m = t;
+    if (!m) return false;
     $('lCodice').value = m[1].toUpperCase();
-    try { $('lServer').value = atob(m[2].replace(/-/g, '+').replace(/_/g, '/')); } catch (e) { /* lo scrive a mano */ }
-    history.replaceState(null, '', location.pathname);
+    var server = '';
+    try { server = atob(m[2].replace(/-/g, '+').replace(/_/g, '/')).trim(); } catch (e) { server = ''; }
+    $('lServer').value = server;  // un link senza server valido non lascia quello di prima
+    $('lAvanzate').open = !server;
+    $('lErrore').textContent = '';
+    m.server = server;
+    // link tagliato (es. a capo in un'email): lo dico senza spaventare
+    if (!RE_SERVER.test(server)) { $('lErrore').textContent = ERR_LINK_INCOMPLETO; m.server = ''; return m; }
     // link falso: lo dico subito, prima che il tecnico scriva il PIN
-    if (crypto.subtle && $('lServer').value) serverDellOfficina($('lServer').value.trim()).then(function (ok) { if (!ok) $('lErrore').textContent = ERR_SERVER_ESTRANEO; }).catch(function () {});
+    if (crypto.subtle) serverDellOfficina(server).then(function (ok) { if (!ok && $('lServer').value.trim() === server) $('lErrore').textContent = ERR_SERVER_ESTRANEO; }).catch(function () {});
+    return m;
+  }
+  var ERR_LINK_INCOMPLETO = 'Il link di attivazione è incompleto: copialo di nuovo intero dal messaggio dell\'ufficio (o chiedi un nuovo link)';
+  (function () {
+    var m = /^#attiva=/i.test(location.hash) && usaLinkAttivazione(location.hash);
+    if (!m) return;
+    history.replaceState(null, '', location.pathname);
+    // il tasto "Copia il link per l'app" compare solo per un link dell'officina
+    var link = location.origin + location.pathname + '#attiva=' + m[1].toUpperCase() + '.' + m[2];
+    if (m.server && crypto.subtle) serverDellOfficina(m.server).then(function (ok) { if (ok) { linkAttivazione = link; mostraIphone(); } }).catch(function () {});
   })();
   if (!$('lServer').value) $('lServer').value = CFG.SERVER_URL || '';
+  $('lCodice').addEventListener('input', function () { if (/#attiva=/i.test(this.value)) usaLinkAttivazione(this.value); });
+  // copia il link per incollarlo nell'icona; se il telefono non lo permette, il link resta selezionato da copiare a mano
+  function copiaLink(campo, fatto) {
+    function aMano() {
+      $(campo).value = linkAttivazione; $(campo).hidden = false;
+      $(campo).focus(); $(campo).select(); try { $(campo).setSelectionRange(0, linkAttivazione.length); } catch (e) { /* niente */ }
+      $(fatto).hidden = false; $(fatto).textContent = 'Tieni premuto il link qui sotto e scegli «Copia»';
+    }
+    if (!linkAttivazione) return;
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { aMano(); return; }
+    navigator.clipboard.writeText(linkAttivazione).then(function () {
+      $(fatto).hidden = false; $(fatto).textContent = 'Copiato. Ora aggiungi l\'app alla schermata Home (passo qui sotto).';
+    }, aMano);
+  }
+  $('btnCopiaLink').onclick = function () { copiaLink('lLinkCopia', 'lCopiato'); };
+  $('btnCopiaLink2').onclick = function () { copiaLink('hLinkCopia', 'hCopiato'); };
+  function mostraIphone() {
+    $('lIphone').hidden = !IOS_BROWSER;
+    $('lIphoneCopia').hidden = !linkAttivazione;
+    $('lIphoneSenzaLink').hidden = !!linkAttivazione;
+    $('hIphone').hidden = !IOS_BROWSER;
+    $('hIphoneCopia').hidden = !linkAttivazione;
+    if (IOS_BROWSER && linkAttivazione) $('hIphone').open = true;
+  }
+  mostraIphone();
 
   // suggerisce il nome del dispositivo dal modello (Chrome su Android lo dice solo se richiesto)
   function tipoDispositivo() {
@@ -691,11 +743,23 @@
   var ERR_SERVER_ESTRANEO = 'Questo link di attivazione non porta al server dell\'officina Gasparato: non scrivere il PIN e chiedi un nuovo link all\'ufficio';
 
   $('btnLogin').onclick = function () {
+    if (/#attiva=/i.test($('lCodice').value)) usaLinkAttivazione($('lCodice').value);
     var codice = $('lCodice').value.trim().toUpperCase(), pin = $('lPin').value.trim(), server = $('lServer').value.trim();
     $('lErrore').textContent = '';
     if (!codice || !pin) { $('lErrore').textContent = 'Inserisci codice di attivazione e PIN'; return; }
+    // come il server: contano solo lettere e numeri (spazi e trattini non importano)
+    if (codice.replace(/[^A-Z0-9]/g, '').length !== 16) { $('lErrore').textContent = 'Il codice di attivazione non è scritto giusto: sono 16 lettere e numeri (oppure incolla il link intero)'; return; }
     if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(server) && !/^http:\/\/localhost[:\/]/.test(server)) { $('lErrore').textContent = "Indirizzo del server mancante o non valido"; return; }
     if (!crypto.subtle) { $('lErrore').textContent = 'Apri l\'app dall\'indirizzo https'; return; }
+    if (IOS_BROWSER) {
+      var t0 = Date.now();
+      if (!confirm('Su iPhone e iPad è meglio attivare l\'app dall\'icona sulla schermata Home (passi qui sopra): nel browser i dati si possono cancellare se l\'app resta chiusa per qualche giorno, e il codice vale una volta sola.\n\nAttivare comunque qui nel browser?')) {
+        // risposta "no" immediata = la domanda non si e' vista (browser dentro un'altra app): non attivo qui
+        $('lErrore').textContent = Date.now() - t0 < 50 ? 'Apri questa pagina in Safari e attiva l\'app dall\'icona sulla schermata Home (passi qui sopra).'
+          : 'Va bene: segui i passi qui sopra per attivare l\'app dall\'icona sulla schermata Home.';
+        return;
+      }
+    }
     $('btnLogin').disabled = true; $('btnLogin').textContent = 'Attivo...';
     var nomeDisp = ($('lNomeDisp').value.trim() || tipoDispositivo()).replace(/[<>]/g, '').slice(0, 50);
     var sale = buf2b64(crypto.getRandomValues(new Uint8Array(16)));
@@ -2369,6 +2433,12 @@
     if (!window.PublicKeyCredential || !PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable || !crypto.subtle || !window.isSecureContext) return Promise.resolve(false);
     return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(function () { return false; });
   }
+  // il browser sa creare la chiave anche quando il dispositivo dice "non disponibile" (si puo' provare)
+  function bioProvabile() {
+    return !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.create && crypto.subtle && window.isSecureContext);
+  }
+  var bioSoloProva = false;  // il dispositivo dice "non pronto" ma si puo' provare (iPhone)
+  var AIUTO_BIO_IOS = 'Su iPhone controlla Impostazioni > Generali > Riempimento automatico e password: deve essere acceso il riempimento automatico di password e passkey, con «Password».';
   function bioAttivo() {
     try {
       var b = JSON.parse(localStorage.getItem('vp_bio') || 'null');
@@ -2460,7 +2530,16 @@
     $('iBioStato').textContent = 'Controllo se questo dispositivo lo permette...';
     bioDisponibile().then(function (si) {
       if (bioAttivo() || vistaAttuale() !== 'impostazioni' || !$('iBioPin').hidden) return;
-      if (!si) { $('iBioStato').textContent = 'Su questo dispositivo o con questo browser non è disponibile: continua a usare il PIN.'; $('iBioNota').textContent = ''; return; }
+      bioSoloProva = !si;
+      if (!si && !(IOS && bioProvabile())) { $('iBioStato').textContent = 'Su questo dispositivo o con questo browser non è disponibile: continua a usare il PIN.'; $('iBioNota').textContent = ''; return; }
+      if (!si) {
+        // l'iPhone (da iOS 26.2) dice "disponibile" solo se e' acceso il salvataggio delle passkey: si puo' provare lo stesso
+        $('iBioStato').textContent = 'Il dispositivo dice che lo sblocco con ' + nome + ' non è pronto.' + (IOS ? ' ' + AIUTO_BIO_IOS : '') +
+          ' Puoi provare lo stesso: se non funziona, continua a usare il PIN.';
+        $('btnBio').hidden = false; $('btnBio').classList.remove('primario');
+        $('btnBio').textContent = 'Prova comunque ad attivare ' + nome;
+        return;
+      }
       $('iBioStato').textContent = 'Non attivo. Se lo attivi, quando l\'app si blocca puoi aprirla con ' + nome + ' invece di scrivere il PIN.';
       $('btnBio').hidden = false;
       $('btnBio').textContent = 'Attiva sblocco con ' + nome;
@@ -2478,9 +2557,10 @@
     }).catch(function (e) {
       if (vistaAttuale() === 'impostazioni') {
         $('iBioPin').hidden = true; $('btnBio').hidden = false;
-        $('btnBio').textContent = bioPronto > Date.now() ? 'Tocca qui e conferma con ' + nomeBio() : 'Attiva sblocco con ' + nomeBio();
-        $('iErrore').textContent = e && e.name === 'NotAllowedError' ? 'Annullato o tempo scaduto: tocca di nuovo il tasto per riprovare.'
-          : 'Non è stato possibile attivarlo su questo dispositivo (' + (e && (e.name || e.message) || 'errore') + '). Continua a usare il PIN.';
+        $('btnBio').textContent = bioSoloProva ? 'Prova comunque ad attivare ' + nomeBio() : bioPronto > Date.now() ? 'Tocca qui e conferma con ' + nomeBio() : 'Attiva sblocco con ' + nomeBio();
+        $('iErrore').textContent = (e && e.name === 'NotAllowedError' ? 'Annullato o tempo scaduto: tocca di nuovo il tasto per riprovare.'
+          : 'Non è stato possibile attivarlo su questo dispositivo (' + (e && (e.name || e.message) || 'errore') + '). Continua a usare il PIN.') +
+          (IOS && !bioSoloProva ? ' Se la richiesta del ' + nomeBio() + ' non compare: ' + AIUTO_BIO_IOS.replace(/^Su iPhone c/, 'c') : '');
       }
       return false;
     }).finally(function () { if (btn) btn.disabled = false; });

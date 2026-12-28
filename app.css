@@ -1,4 +1,4 @@
-/* @versione 1.35 */
+/* @versione 1.36 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -174,3 +174,12 @@ body.trucks .solo-penta { display: none; }
 .riga-due { display: flex; gap: 10px; flex-wrap: wrap; }
 .riga-due > label { flex: 1 1 150px; min-width: 0; }
 .riga-due small { color: #6b7280; font-weight: normal; }
+/* 1.36: iPhone, attivare dall'icona sulla schermata Home (app web) */
+.iphone ol { margin: 8px 0 0 20px; padding: 0; }
+.iphone li { margin: 6px 0; }
+.iphone .fuori-safari { margin: 8px 0 0; }
+.iphone .copiato { display: block; margin-top: 4px; color: var(--verde); font-weight: 600; }
+.iphone input[readonly] { font-weight: 400; font-size: 13px; margin-top: 6px; }
+details.avviso summary { cursor: pointer; }
+details.avviso p, details.avviso ol { font-weight: 400; }
+details.avviso p { margin: 8px 0 0; }

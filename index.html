@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- @versione 1.35 -->
+<!-- @versione 1.36 -->
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -29,8 +29,20 @@
     <div class="scheda">
       <img src="icona-192.png?v=3" alt="" class="logo-accesso">
       <h2 class="centrato">Attiva questo dispositivo</h2>
-      <p class="info">Serve una sola volta. Il codice di attivazione te lo dà l'ufficio: vale 3 giorni e si può usare una volta sola.</p>
-      <label>Codice di attivazione <input id="lCodice" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
+      <p class="info">Serve una sola volta. Il codice di attivazione (o il link) te lo dà l'ufficio: vale 3 giorni e si può usare una volta sola.</p>
+      <div id="lIphone" class="info iphone" hidden>
+        <b>Su iPhone e iPad attiva l'app dall'icona sulla schermata Home, non qui nel browser.</b> Nel browser l'iPhone può cancellare i dati dell'app se resta chiusa per qualche giorno.
+        <p class="fuori-safari">Se questa pagina si è aperta dentro un'altra app (WhatsApp, Mail, Gmail…), aprila prima in Safari (tasto «Apri in Safari» o la bussola).</p>
+        <ol>
+          <li id="lIphoneCopia"><button id="btnCopiaLink" type="button" class="primario">Copia il link per l'app</button> <span id="lCopiato" class="copiato" hidden>Copiato</span>
+            <input id="lLinkCopia" readonly hidden aria-label="Link di attivazione da copiare"></li>
+          <li id="lIphoneSenzaLink">Copia il link di attivazione dal messaggio dell'ufficio: tienilo premuto e scegli «Copia».</li>
+          <li>Tocca il tasto Condividi di Safari (se non lo vedi, tocca prima il menu «···»). Scorri l'elenco e scegli «Aggiungi alla schermata Home» (se non c'è, in fondo tocca «Modifica azioni» e aggiungilo). Accendi «Apri come app web» e tocca «Aggiungi».</li>
+          <li>Apri l'icona «Interventi Gasparato» sulla schermata Home, tocca il campo «Codice di attivazione» e scegli «Incolla».</li>
+          <li>Scrivi il tuo PIN e tocca «Attiva».</li>
+        </ol>
+      </div>
+      <label>Codice di attivazione (o link) <input id="lCodice" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX oppure incolla il link"></label>
       <label>Il tuo PIN <input id="lPin" type="text" class="pin" placeholder="PIN" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other"></label>
       <label>Nome di questo dispositivo <input id="lNomeDisp" maxlength="50" autocomplete="off" placeholder="es. Telefono Samsung Galaxy S"></label>
       <details id="lAvanzate"><summary>Indirizzo del server</summary>
@@ -59,6 +71,19 @@
       </button>
     </div>
     <div id="hCoda" class="avviso" hidden></div>
+    <details id="hIphone" class="avviso iphone" hidden>
+      <summary>Su iPhone: per non perdere i dati usa l'app dall'icona sulla schermata Home. Tocca qui per sapere come.</summary>
+      <p>Aperta qui nel browser, se resta chiusa per qualche giorno l'iPhone può cancellarne i dati (attivazione e interventi non ancora inviati). Dall'icona come app web questo non succede.</p>
+      <ol>
+        <li>Collegati a internet e controlla che non ci siano interventi da inviare.</li>
+        <li>Chiedi all'ufficio un nuovo link di attivazione. Quando arriva, tienilo premuto e scegli «Copia».
+          <span id="hIphoneCopia" hidden><br><button id="btnCopiaLink2" type="button" class="primario">Copia il link per l'app</button> <span id="hCopiato" class="copiato" hidden>Copiato</span>
+          <input id="hLinkCopia" readonly hidden aria-label="Link di attivazione da copiare"></span></li>
+        <li>Torna qui in Safari. Tocca il tasto Condividi di Safari (se non lo vedi, tocca prima il menu «···»). Scorri l'elenco e scegli «Aggiungi alla schermata Home» (se non c'è, in fondo tocca «Modifica azioni» e aggiungilo). Accendi «Apri come app web» e tocca «Aggiungi». Se avevi già un'icona dell'app che apre Safari (si vede la barra dell'indirizzo), puoi toglierla.</li>
+        <li>Apri la nuova icona, tocca il campo «Codice di attivazione» e scegli «Incolla». Scrivi il tuo PIN e tocca «Attiva».</li>
+        <li>Quando l'app dall'icona funziona, torna qui nel browser e disattiva questa copia: ingranaggio in alto, «Disattiva questo dispositivo».</li>
+      </ol>
+    </details>
     <button class="grande primario" data-vai="nuovo">+ Nuovo intervento</button>
     <button class="grande" data-vai="storico">Storico e ricerca</button>
     <button class="grande" data-vai="promemoria">Promemoria <span id="hNumProm" class="badge" hidden></span></button>

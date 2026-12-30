@@ -1,4 +1,4 @@
-/* @versione 1.36 */
+/* @versione 1.37 */
 [hidden] { display: none !important; }
 :root {
   --blu: #1c3d5a; --blu2: #2c5d87; --giallo: #f2b134; --sfondo: #f3f5f8; --testo: #1d2430;
@@ -183,3 +183,6 @@ body.trucks .solo-penta { display: none; }
 details.avviso summary { cursor: pointer; }
 details.avviso p, details.avviso ol { font-weight: 400; }
 details.avviso p { margin: 8px 0 0; }
+
+/* 1.37: tasto Salva in alto mentre si scrive un intervento (salva tra i non finiti e torna alla pagina iniziale) */
+header .salva-testa { flex-shrink: 0; min-height: 34px; padding: 4px 14px; border-radius: 17px; background: #fff; color: var(--blu); border: 0; font-size: 15px; font-weight: 600; }

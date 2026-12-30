@@ -1,8 +1,8 @@
 /* Interventi esterni Gasparato (Volvo Penta e Volvo Trucks) - app per telefono e PC (funziona anche senza campo) */
-// @versione 1.36
+// @versione 1.37
 (function () {
   'use strict';
-  var VERSIONE = '1.36';
+  var VERSIONE = '1.37';
   var CFG = window.CONFIG || {};
   var $ = function (id) { return document.getElementById(id); };
   // l'app non parte dentro la pagina di un altro sito (si potrebbe ingannare chi la usa)
@@ -473,6 +473,8 @@
     $('btnIndietro').hidden = v === 'home' || v === 'login' || (v === 'scelta' && pila.length < 2);
     // ingranaggio: sempre, tranne prima dell'attivazione, dentro le Impostazioni e mentre si scrive un intervento
     $('btnIngranaggio').hidden = !sess || v === 'login' || v === 'impostazioni' || v === 'nuovo';
+    // tasto Salva in alto: solo mentre si scrive un intervento (1.37)
+    $('btnSalvaTesta').hidden = v !== 'nuovo';
     window.scrollTo(0, 0);
     aggiornaVista();
     // la parte impronta si ridisegna solo entrando (una sincronizzazione non deve chiudere il campo PIN mentre si scrive)
@@ -483,7 +485,9 @@
     if (pila.length > 1) { pila.pop(); mostra(pila[pila.length - 1]); } else { pila = ['home']; mostra('home'); }
   }
   window.addEventListener('popstate', function () {
-    if (vistaAttuale() === 'nuovo' && form && (form.lavori || form.foto.length) && !confirm('Uscire? L\'intervento resta tra quelli non finiti nella pagina iniziale.')) { history.pushState({}, ''); return; }
+    // uscita dai tasti Salva (1.37): l'intervento e' gia' salvato, niente domanda
+    var salvato = Date.now() - salvaUscita < 3000; salvaUscita = 0;
+    if (vistaAttuale() === 'nuovo' && !salvato && form && (form.lavori || form.foto.length) && !confirm('Uscire? L\'intervento resta tra quelli non finiti nella pagina iniziale.')) { history.pushState({}, ''); return; }
     indietro();
   });
   function vistaAttuale() { var a = document.querySelector('.vista.attiva'); return a ? a.id.slice(2) : ''; }
@@ -1240,7 +1244,7 @@
   // ogni intervento non finito sta sul dispositivo con la sua chiave: bozza:<id>
   function chiaveBozza(id) { return 'bozza:' + id; }
   function salvaBozza() {
-    clearTimeout(bozzaTimer);
+    clearTimeout(bozzaTimer); bozzaTimer = null;
     if (!form) return;
     form.agg = new Date().toISOString(); if (!form.id) form.id = nuovoId(); if (!form.settore) form.settore = S();
     var f = form;
@@ -1272,12 +1276,13 @@
   }
   function bozzaUtile(b) { return !!(b && (b.matricola || b.lavori || (b.foto && b.foto.length))); }
   function firmaFoto(b) { return (b.foto || []).length + ':' + (b.foto || []).map(function (f) { return String(f.d || '').length; }).join(','); }
-  var caricaTimer, caricoInCorso = null, riprovaTra = 0;
+  var caricaTimer, caricoInCorso = null, riprovaTra = 0, ancoraUnGiro = false;
   function pianificaCaricamento(ms) { clearTimeout(caricaTimer); caricaTimer = setTimeout(caricaBozze, typeof ms === 'number' ? ms : 15000); }
   function caricaBozze() {
     if (!sess || !navigator.onLine) return Promise.resolve();
-    if (caricoInCorso) return caricoInCorso;
-    clearTimeout(caricaTimer);
+    // un giro e' gia' in corso: le bozze nate dopo il suo inizio partono con un altro giro subito dopo (dalla 1.37)
+    if (caricoInCorso) { ancoraUnGiro = true; return caricoInCorso; }
+    clearTimeout(caricaTimer); ancoraUnGiro = false;
     caricoInCorso = bozzeLocali().then(function (l) {
       return l.reduce(function (p, b) { return p.then(function () { return caricaBozza(chiaveBozza(b.id), false); }); }, Promise.resolve());
     })
@@ -1285,7 +1290,8 @@
       .then(function () {
         caricoInCorso = null;
         // Google ha chiesto di riprovare: il prossimo giro parte da solo (anche se questo giro è durato più di un minuto)
-        if (riprovaTra) { var ms = riprovaTra; riprovaTra = 0; pianificaCaricamento(ms); }
+        if (riprovaTra) { var ms = riprovaTra; riprovaTra = 0; ancoraUnGiro = false; pianificaCaricamento(ms); }
+        else if (ancoraUnGiro) { ancoraUnGiro = false; pianificaCaricamento(1000); }
       });
     return caricoInCorso;
   }
@@ -1311,10 +1317,15 @@
         if (!r || !r.ok) return;
         if (form && form.id === b.id) metaBozza(form, b.agg, sig, r.aggiornato);
         segnaBozzaQui(b.id, r.aggiornato);
-        return idb.get('kv', k).then(function (cur) {
-          if (!cur || cur.id !== b.id) return;
-          metaBozza(cur, b.agg, sig, r.aggiornato);
-          return idb.put('kv', cur, k);
+        // lettura e scrittura in un'operazione sola (dalla 1.37): una modifica salvata in mezzo non si perde
+        return tx('kv', 'readwrite', function (st) {
+          var g = st.get(k);
+          g.onsuccess = function () {
+            var cur = g.result;
+            if (!cur || cur.id !== b.id) return;
+            metaBozza(cur, b.agg, sig, r.aggiornato);
+            st.put(cur, k);
+          };
         });
       });
     });
@@ -1684,12 +1695,67 @@
     $('btnFirmaCli').innerHTML = fc ? '<img src="' + fc + '" alt="firma cliente">' : 'Tocca per firmare';
   }
 
+  // tasti "Salva e finisci dopo" (in fondo) e "Salva" (in alto), dalla 1.37: l'intervento resta tra i non finiti
+  // e si torna indietro come con la freccia. Con la connessione la bozza parte subito verso Google.
+  var salvaUscita = 0, salvoOra = false, tocchiFermiFino = 0;
+  function salvaEChiudi() {
+    if (!form || salvandoId || salvoOra || vistaAttuale() !== 'nuovo') return;
+    if (!bozzaUtile(form)) {
+      toast('Per salvarlo scrivi almeno ' + (S() === 'T' ? 'la targa' : 'la matricola') + ', i lavori o una foto', 5000);
+      return;
+    }
+    // scrivo sul dispositivo e aspetto che sia scritto davvero, prima di dire "Salvato" e tornare indietro.
+    // Anche il modulo appena aperto da un motore (matricola messa dall'app, mai salvato) viene scritto.
+    var f = form, modificato = !!bozzaTimer, finito = false;
+    clearTimeout(bozzaTimer); bozzaTimer = null;
+    if (!f.agg) { f.agg = new Date().toISOString(); modificato = true; }
+    if (!f.settore) f.settore = S();
+    salvoOra = true;
+    var scrittura = idb.get('kv', chiaveBozza(f.id)).then(function (b) {
+      if (form !== f) return;
+      if (b && b.id === f.id) {
+        if (b.agg === f.agg) return;                                   // gia' scritto uguale
+        if (!modificato && b.agg && f.agg && b.agg > f.agg) return;    // sul dispositivo c'e' una versione piu' nuova (altra finestra)
+      } else if (!modificato && (f.caricataAgg || f.serverAgg)) {
+        return;   // tolto intanto da un'altra finestra (salvato o annullato): niente di nuovo qui, non lo rimetto
+      }
+      return idb.put('kv', f, chiaveBozza(f.id)).then(pianificaCaricamento);
+    });
+    // se la memoria del dispositivo non risponde (succede su alcuni iPhone), dopo 10 secondi il tasto torna a funzionare
+    var guardia = setTimeout(function () {
+      if (finito) return; finito = true; salvoOra = false;
+      toast('Il dispositivo non risponde e non so se l\'intervento e\' salvato: riprova tra poco.', 9000);
+      if (form === f) salvaBozza();
+    }, 10000);
+    scrittura.then(function () {
+      if (finito) return; finito = true; clearTimeout(guardia);
+      salvoOra = false;
+      if (form !== f || vistaAttuale() !== 'nuovo') return;
+      // con la connessione la bozza parte subito verso Google (per riprenderla sull'altro dispositivo)
+      if (navigator.onLine) pianificaCaricamento(500);
+      toast('Salvato tra gli interventi non finiti: lo riprendi dalla pagina iniziale', 4000);
+      // un secondo tocco sullo stesso punto non deve aprire quello che c'e' li' nella pagina iniziale
+      tocchiFermiFino = Date.now() + 700;
+      salvaUscita = Date.now(); history.back();
+    }, function (e) {
+      if (finito) return; finito = true; clearTimeout(guardia);
+      salvoOra = false;
+      toast('Non sono riuscito a salvarlo su questo dispositivo (' + ((e && e.message) || 'errore') + '). Riprova; se la memoria e\' piena, togli qualche foto o salva il PDF.', 9000);
+      if (form === f) salvaBozza();
+    });
+  }
+  document.addEventListener('click', function (ev) {
+    if (Date.now() < tocchiFermiFino) { ev.stopPropagation(); ev.preventDefault(); }
+  }, true);
+  $('btnSalvaDopo').onclick = salvaEChiudi;
+  $('btnSalvaTesta').onclick = salvaEChiudi;
+
   $('btnAnnulla').onclick = function () {
     if ((form.lavori || form.foto.length || form.matricola) && !confirm(form.revisione ?
       'Cancellare questa correzione? Il rapporto ' + numLeg(form.sostituisce) + ' resta comunque ANNULLATO.' : 'Cancellare questo intervento non salvato?')) return;
     // se l'intervento può essere già arrivato a Google, lo cancello anche lì
     var annullata = form.id && (form.caricataAgg || bozzaUtile(form)) ? form.id : '', base = form.serverAgg || '';
-    clearTimeout(bozzaTimer);
+    clearTimeout(bozzaTimer); bozzaTimer = null;
     var chiave = chiaveBozza(form.id);
     form = null; idb.del('kv', chiave); indietro();
     if (annullata) idb.put('coda', annulloInCoda({ id: annullata, serverAgg: base })).then(function () { sincronizza(false); });
@@ -1984,28 +2050,31 @@
       function col(c) { doc.setTextColor(c[0], c[1], c[2]); }
       function riempi(c) { doc.setFillColor(c[0], c[1], c[2]); }
       function bordo(c) { doc.setDrawColor(c[0], c[1], c[2]); }
-      function nuovaPagina(spazio) { if (y + spazio > H - 20) { doc.addPage(); y = M; return true; } return false; }
+      // dalla 1.37 ogni pagina nuova ripete l'intestazione completa, con "(segue)" nella barra del titolo.
+      // Chi chiama rimette carattere e colori dopo il cambio pagina (l'intestazione li cambia).
+      function nuovaPagina(spazio) { if (y + spazio > H - 20) { doc.addPage(); y = M; intestazione(false); return true; } return false; }
 
-      // intestazione: logo officina, dati, logo Volvo a destra
-      var xT = M, hLogo = 22;
-      if (logo) { var lw = hLogo * logo.w / logo.h; doc.addImage(logo.d, 'PNG', M, y, lw, hLogo); xT = M + lw + 5; }
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(15); col(BLU); doc.text(az.nome || '', xT, y + 5.5);
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); col(GRI);
-      var yR = y + 10.5;
-      (az.righe || []).forEach(function (t) { doc.text(String(t), xT, yR); yR += 4.2; });
-      if (CFG.AUTORIZZAZIONE) { doc.setFont('helvetica', 'bold'); col(ARA); doc.text(String(CFG.AUTORIZZAZIONE), xT, yR); yR += 4.2; }
-      if (rigaSet) { doc.setFont('helvetica', 'bold'); col(BLU); doc.text(String(rigaSet), xT, yR); yR += 4.2; }
-      if (logoSez) { var sw = T === 'T' ? 44 : 30, sh = sw * logoSez.h / logoSez.w; doc.addImage(logoSez.d, 'PNG', W - M - sw, y + (hLogo - sh) / 2, sw, sh); }
-      y = Math.max(y + hLogo, yR - 2) + 4;
-
-      // barra del titolo
-      riempi(BLU); doc.rect(M, y, larg, 12, 'F');
-      riempi(ARA); doc.rect(M, y + 12, larg, 1.2, 'F');
-      doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5);
-      doc.text('RAPPORTO DI INTERVENTO', M + 4, y + 7.8);
-      doc.setFontSize(10.5); doc.text('N. ' + numLeg(r.commessa), W - M - 4, y + 5.3, { align: 'right' });
-      doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text('Data: ' + dataIt(r.data), W - M - 4, y + 9.6, { align: 'right' });
-      y += 19;
+      // intestazione: logo officina, dati, logo Volvo a destra, poi la barra del titolo con numero e data
+      function intestazione(prima) {
+        var xT = M, hLogo = 22;
+        if (logo) { var lw = hLogo * logo.w / logo.h; doc.addImage(logo.d, 'PNG', M, y, lw, hLogo); xT = M + lw + 5; }
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(15); col(BLU); doc.text(az.nome || '', xT, y + 5.5);
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(9); col(GRI);
+        var yR = y + 10.5;
+        (az.righe || []).forEach(function (t) { doc.text(String(t), xT, yR); yR += 4.2; });
+        if (CFG.AUTORIZZAZIONE) { doc.setFont('helvetica', 'bold'); col(ARA); doc.text(String(CFG.AUTORIZZAZIONE), xT, yR); yR += 4.2; }
+        if (rigaSet) { doc.setFont('helvetica', 'bold'); col(BLU); doc.text(String(rigaSet), xT, yR); yR += 4.2; }
+        if (logoSez) { var sw = T === 'T' ? 44 : 30, sh = sw * logoSez.h / logoSez.w; doc.addImage(logoSez.d, 'PNG', W - M - sw, y + (hLogo - sh) / 2, sw, sh); }
+        y = Math.max(y + hLogo, yR - 2) + 4;
+        riempi(BLU); doc.rect(M, y, larg, 12, 'F');
+        riempi(ARA); doc.rect(M, y + 12, larg, 1.2, 'F');
+        doc.setTextColor(255); doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5);
+        doc.text('RAPPORTO DI INTERVENTO' + (prima ? '' : ' (segue)'), M + 4, y + 7.8);
+        doc.setFontSize(10.5); doc.text('N. ' + numLeg(r.commessa), W - M - 4, y + 5.3, { align: 'right' });
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.text('Data: ' + dataIt(r.data), W - M - 4, y + 9.6, { align: 'right' });
+        y += 19;
+      }
+      intestazione(true);
       if (r.sostituisce) {
         doc.setFont('helvetica', 'bold'); doc.setFontSize(9); col(ARA);
         doc.text('Questo rapporto sostituisce il rapporto N. ' + numLeg(r.sostituisce) + ', annullato.', M, y - 1.5);
@@ -2058,9 +2127,11 @@
         nuovaPagina(80);
         sezione('FOTO');
         var fw0 = (larg - 6) / 2, maxH = 52, colF = 0, rigaH = 0;
-        r.foto.forEach(function (f) {
+        var altezza = function (g) { var hh = fw0 * g.h / g.w; return hh > maxH ? maxH : hh; };
+        r.foto.forEach(function (f, i) {
           var w = fw0, h = fw0 * f.h / f.w; if (h > maxH) { h = maxH; w = maxH * f.w / f.h; }
-          if (colF === 0) nuovaPagina(h + 4);
+          // a inizio riga controllo lo spazio per la foto piu' alta delle due (dalla 1.37: prima solo per la prima)
+          if (colF === 0) nuovaPagina(Math.max(h, r.foto[i + 1] ? altezza(r.foto[i + 1]) : 0) + 4);
           var xf = M + colF * (fw0 + 6) + (fw0 - w) / 2;
           doc.addImage(f.d, 'JPEG', xf, y, w, h);
           bordo(BOR); doc.setLineWidth(0.3); doc.rect(xf, y, w, h);
